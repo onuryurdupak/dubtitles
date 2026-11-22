@@ -1,0 +1,198 @@
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import coverage
+
+DATA = Path(os.environ.get("DUBTITLES_HOME", Path.home() / "Library/Application Support/dubtitles"))
+TEMP = Path(os.environ.get("DUBTITLES_TMP", Path(tempfile.gettempdir()) / "dubtitles"))
+EPISODES = DATA / "episodes"
+DETAILS = DATA / "details"
+DETAIL_FIELDS = ("show", "season", "episode", "episodeTitle", "pageTitle")
+JOBS = TEMP / "jobs"
+
+_lock = threading.RLock()
+
+
+def _read(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def _episode_dir(key: str, language: str) -> Path:
+    return EPISODES / hashlib.sha1(f"{key}|{language}".encode()).hexdigest()[:16]
+
+
+def episode(key: str, language: str) -> dict:
+    return _read(_episode_dir(key, language) / "episode.json", {"key": key, "language": language, "coverage": [], "cues": []})
+
+
+def save_episode(ep: dict, srt: str) -> None:
+    folder = _episode_dir(ep["key"], ep["language"])
+    _write(folder / "episode.json", ep)
+    (folder / "subtitles.srt").write_text(srt)
+
+
+def delete_episode(key: str, language: str) -> None:
+    with _lock:
+        shutil.rmtree(_episode_dir(key, language), ignore_errors=True)
+        for job_id in all_jobs():
+            meta = job_meta(job_id)
+            if meta.get("key") == key and meta.get("language") == language and not meta.get("cancelled"):
+                meta["cancelled"] = True
+                _write(job_dir(job_id) / "meta.json", meta)
+                if job_status(job_id).get("state") != "processing":
+                    remove_job(job_id)
+
+
+def _details_path(key: str) -> Path:
+    return DETAILS / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".json")
+
+
+def details(key: str) -> dict:
+    return _read(_details_path(key), {})
+
+
+def save_details(key: str, found: dict) -> None:
+    with _lock:
+        current = details(key)
+        merged = {**current, "key": key}
+        for field in DETAIL_FIELDS:
+            value = found.get(field)
+            if field in ("season", "episode"):
+                if isinstance(value, int) and 0 <= value < 1000:
+                    merged[field] = value
+            elif isinstance(value, str) and value.strip():
+                merged[field] = value.strip()[:300]
+        if merged != current:
+            _write(_details_path(key), merged)
+
+
+def library() -> list[dict]:
+    entries = []
+    if not EPISODES.exists():
+        return entries
+    for folder in EPISODES.iterdir():
+        ep = _read(folder / "episode.json", None)
+        if not ep or not ep.get("cues"):
+            continue
+        entries.append({
+            "key": ep["key"],
+            "language": ep.get("language", "de"),
+            "title": ep.get("title", ""),
+            "duration": ep.get("duration"),
+            "covered": round(sum(b - a for a, b in ep.get("coverage", [])), 1),
+            "lines": len(ep["cues"]),
+            "updated": (folder / "episode.json").stat().st_mtime,
+            "details": details(ep["key"]),
+        })
+    return entries
+
+
+def export_all() -> list[dict]:
+    out = []
+    if not EPISODES.exists():
+        return out
+    for folder in EPISODES.iterdir():
+        ep = _read(folder / "episode.json", None)
+        if ep and ep.get("cues"):
+            out.append({
+                "key": ep["key"],
+                "language": ep.get("language", "de"),
+                "title": ep.get("title", ""),
+                "duration": ep.get("duration"),
+                "coverage": ep.get("coverage", []),
+                "cues": ep["cues"],
+                "details": {k: v for k, v in details(ep["key"]).items() if k != "key"},
+            })
+    return out
+
+
+def job_dir(job_id: str) -> Path:
+    return JOBS / job_id
+
+
+def audio_path(job_id: str) -> Path:
+    return job_dir(job_id) / "audio.webm"
+
+
+def create_job(meta: dict) -> str:
+    job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    _write(job_dir(job_id) / "meta.json", {**meta, "created": time.time(), "attempts": 0})
+    set_job_status(job_id, "uploading")
+    return job_id
+
+
+def job_meta(job_id: str) -> dict:
+    return _read(job_dir(job_id) / "meta.json", {})
+
+
+def update_job_meta(job_id: str, **changes) -> None:
+    with _lock:
+        _write(job_dir(job_id) / "meta.json", {**job_meta(job_id), **changes})
+
+
+def job_status(job_id: str) -> dict:
+    return _read(job_dir(job_id) / "status.json", {})
+
+
+def set_job_status(job_id: str, state: str, stage: str = "", progress: float = 0.0, error: str = "") -> None:
+    _write(job_dir(job_id) / "status.json", {
+        "state": state, "stage": stage, "progress": round(progress, 3), "error": error, "updated": time.time(),
+    })
+
+
+def remove_job(job_id: str) -> None:
+    shutil.rmtree(job_dir(job_id), ignore_errors=True)
+
+
+def all_jobs() -> list[str]:
+    return sorted(d.name for d in JOBS.iterdir()) if JOBS.exists() else []
+
+
+def jobs_for(key: str, language: str) -> list[dict]:
+    found = []
+    for job_id in all_jobs():
+        meta = job_meta(job_id)
+        if meta.get("key") == key and meta.get("language") == language and not meta.get("cancelled"):
+            found.append({"id": job_id, "coverage": meta.get("coverage", []), **job_status(job_id)})
+    return found
+
+
+def _audio_seconds(path: Path) -> float:
+    from .audio import decode
+    return decode(str(path), 8000, 1).shape[1] / 8000
+
+
+def migrate_old_layout() -> None:
+    index_path, recordings = DATA / "index.json", DATA / "recordings"
+    index = _read(index_path, {})
+    for key, rec_id in index.items():
+        folder = recordings / rec_id
+        cues = _read(folder / "cues.json", [])
+        meta = _read(folder / "meta.json", {})
+        if not cues or not (folder / "audio.webm").exists():
+            continue
+        rec_end = meta.get("recStart", 0) + _audio_seconds(folder / "audio.webm") * 1000
+        cov = coverage.from_samples(meta.get("samples", []), meta.get("recStart", 0), rec_end)
+        ep = {"key": key, "language": "de", "title": meta.get("title", ""), "duration": None, "coverage": cov, "cues": cues}
+        _write(_episode_dir(key, "de") / "episode.json", ep)
+        if (folder / "subtitles.srt").exists():
+            shutil.copy(folder / "subtitles.srt", _episode_dir(key, "de") / "subtitles.srt")
+    shutil.rmtree(recordings, ignore_errors=True)
+    index_path.unlink(missing_ok=True)

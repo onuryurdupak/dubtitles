@@ -1,0 +1,24 @@
+[project]
+name = "dubtitles"
+version = "0.3.0"
+description = "Local companion for the Dubtitles extension: turns recorded dub audio into timed subtitles."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "demucs>=4.1.0",
+    "mlx-whisper>=0.4.3",
+    "numpy>=2",
+    "torch>=2.5",
+]
+
+[project.scripts]
+dubtitles = "dubtitles.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "dubtitles"
+
+[tool.uv]
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]

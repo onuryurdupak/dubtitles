@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dubtitles transcript</title>
+<link rel="stylesheet" href="library.css">
+</head>
+<body>
+  <main>
+    <a href="library.html" class="back">‹ Your subtitles</a>
+    <header>
+      <h1 id="heading">Transcript</h1>
+      <p id="meta" class="muted"></p>
+    </header>
+
+    <section class="transfer">
+      <div class="transfer-actions">
+        <button id="download" type="button">Download .srt</button>
+        <button id="delete" type="button" class="secondary danger-outline">Delete these subtitles</button>
+      </div>
+      <p class="warning"><strong>Personal use only.</strong> Do not share, upload or distribute these subtitles.</p>
+    </section>
+
+    <input id="search" type="search" placeholder="Search in this transcript" autocomplete="off">
+    <p id="message" class="message" hidden></p>
+    <ol id="lines" class="lines"></ol>
+  </main>
+
+  <div id="confirm" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <p id="confirm-title" class="dialog-title">Delete these subtitles?</p>
+      <p class="dialog-text">This can't be undone. While Dubtitles is on for that site, the episode is recorded again as you watch it.</p>
+      <div class="dialog-actions">
+        <button id="cancel" type="button" class="secondary">Cancel</button>
+        <button id="confirm-delete" type="button" class="danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="transcript.js"></script>
+</body>
+</html>

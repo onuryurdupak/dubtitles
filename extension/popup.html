@@ -1,0 +1,82 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo">D</span>
+      <span>Dubtitles</span>
+    </div>
+    <label class="site-toggle">
+      <span id="site" class="site"></span>
+      <span class="switch" title="Turn Dubtitles on or off for this site">
+        <input id="enabled" type="checkbox">
+        <span class="track"><span class="thumb"></span></span>
+      </span>
+    </label>
+  </header>
+
+  <p id="title" class="episode"></p>
+
+  <label id="tab-row" class="row tab-row" hidden>
+    <span>
+      <span class="row-title">Active in this tab</span>
+      <span class="row-hint">Turn off to pause Dubtitles in this tab only.</span>
+    </span>
+    <span class="switch small">
+      <input id="tab-on" type="checkbox" checked>
+      <span class="track"><span class="thumb"></span></span>
+    </span>
+  </label>
+
+  <section id="status" class="status tone-muted">
+    <div class="status-head">
+      <span class="indicator"></span>
+      <span id="status-title" class="status-title"></span>
+    </div>
+    <p id="status-detail" class="status-detail"></p>
+    <div id="coverage" class="coverage" hidden>
+      <div class="bar"><span id="bar-done" class="done"></span><span id="bar-pending" class="pending"></span></div>
+      <span id="coverage-text" class="coverage-text"></span>
+    </div>
+  </section>
+
+  <label class="row">
+    <span>
+      <span class="row-title">Spoken language</span>
+      <span class="row-hint">Each language is kept separately.</span>
+    </span>
+    <select id="language"></select>
+  </label>
+
+  <label class="row">
+    <span>
+      <span class="row-title">Play sound while recording</span>
+      <span class="row-hint">The recording works either way.</span>
+    </span>
+    <span class="switch small">
+      <input id="sound" type="checkbox">
+      <span class="track"><span class="thumb"></span></span>
+    </span>
+  </label>
+
+  <button id="delete" class="danger" disabled>Delete subtitles for this episode</button>
+  <button id="library" class="secondary">Your subtitles library</button>
+
+  <div id="confirm" class="modal" hidden>
+    <div class="dialog">
+      <p class="dialog-title">Delete this episode's subtitles?</p>
+      <p class="dialog-text">They can't be restored. While Dubtitles is on, the episode is recorded again as you watch it.</p>
+      <div class="dialog-actions">
+        <button id="cancel" class="secondary">Cancel</button>
+        <button id="confirm-delete" class="danger solid">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

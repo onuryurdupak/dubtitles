@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dubtitles library</title>
+<link rel="stylesheet" href="library.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><span class="logo">D</span><h1>Your subtitles</h1></div>
+      <p id="summary" class="muted"></p>
+    </header>
+
+    <section class="transfer">
+      <div class="transfer-actions">
+        <button id="export" type="button">Export all</button>
+        <button id="import" type="button" class="secondary">Import…</button>
+        <input id="import-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <p class="warning"><strong>Personal use only.</strong> Exported subtitles contain copyrighted dialogue. Use the file only to move subtitles between your own devices. Do not share, upload or distribute it.</p>
+      <p id="transfer-result" class="muted" hidden></p>
+    </section>
+
+    <input id="search" type="search" placeholder="Search shows, e.g. How I Met Your Mother" autocomplete="off" autofocus>
+    <p id="message" class="message" hidden></p>
+    <section id="shows"></section>
+  </main>
+
+  <div id="confirm" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <p id="confirm-title" class="dialog-title"></p>
+      <p class="dialog-text">This can't be undone. While Dubtitles is on for that site, the episode is recorded again as you watch it.</p>
+      <div class="dialog-actions">
+        <button id="cancel" type="button" class="secondary">Cancel</button>
+        <button id="confirm-delete" type="button" class="danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="library.js"></script>
+</body>
+</html>
