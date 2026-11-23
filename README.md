@@ -2,6 +2,8 @@
 
 Subtitles in a dubbed language are often translated from the original script, so they don't match the dub you hear. Dubtitles listens to the dubbed audio while an episode plays, transcribes it on your Mac, and shows the result as normal timed subtitles that match what is actually said. It works with any language the transcription model supports, for example German, Spanish, French, Turkish or Japanese.
 
+![Subtitles transcribed from the dub, shown over the video](Readme/subtitles-on-video.png)
+
 Everything runs locally: a Chrome extension records and displays, and a companion program separates the voices from music and effects ([Demucs](https://github.com/adefossez/demucs)) and transcribes them ([Whisper large-v3](https://github.com/openai/whisper) via [MLX](https://github.com/ml-explore/mlx-examples)). Nothing is sent to an online service, and nothing costs money.
 
 ## Requirements
@@ -35,6 +37,15 @@ Everything runs locally: a Chrome extension records and displays, and a companio
 
 Click the Dubtitles icon to open its panel:
 
+<table>
+  <tr>
+    <td align="center"><img src="Readme/popup-off.png" width="200" alt="Panel when Dubtitles is off for the site"><br>Off for this site</td>
+    <td align="center"><img src="Readme/popup-recording.png" width="200" alt="Panel while recording"><br>Recording</td>
+    <td align="center"><img src="Readme/popup-transcribing.png" width="200" alt="Panel while transcribing"><br>Transcribing</td>
+    <td align="center"><img src="Readme/popup-showing.png" width="200" alt="Panel showing subtitles"><br>Showing subtitles</td>
+  </tr>
+</table>
+
 - **On/off toggle, per site.** The switch applies to the site you are on, for example disneyplus.com, and is remembered for that site. Each site starts off. The Dubtitles icon is green on sites where it is on and gray elsewhere. When on, Dubtitles shows its subtitles for the episode you are watching. Any part of the episode that has no subtitles yet is recorded while it plays and transcribed in the background, one minute at a time, so the subtitles for what you just watched appear within about half a minute. Partly transcribed episodes show subtitles for every part that is done, wherever you jump to. An episode counts as done once 99% of it is covered. When off, Dubtitles does nothing on that site.
 - **Active in this tab.** Shown when Dubtitles is on for the site. Turn it off to pause Dubtitles in just this tab: no subtitles and no recording there, and its icon turns gray. It stays paused until you turn it back on or close the tab.
 - **Spoken language.** Pick the language of the audio you are watching in. The choice is remembered. Each language is kept separately, so switching languages never overwrites subtitles recorded in another one.
@@ -43,7 +54,19 @@ Click the Dubtitles icon to open its panel:
 - **Delete subtitles for this episode.** Removes the episode's subtitles in the selected language, for example if they look wrong. With Dubtitles on, the episode is recorded again as you watch.
 - **Your subtitles library.** Opens a page listing everything you have, searchable by show name. Each show appears once with its platform, languages and recorded episodes, for example `S3 E1–23`. Click a show to see its episodes, how much of each is covered, and a link to open it. Season and episode numbers are read from the player page when the platform shows them; otherwise the episode is listed by its title. For each episode, **View** shows the full transcript with timestamps (and can download it as an `.srt` file), and **Delete** removes those subtitles.
 
+<p align="center"><img src="Readme/popup-paused.png" width="230" alt="Panel when Dubtitles is paused in this tab"><br><em>Paused in one tab with "Active in this tab"</em></p>
+
+### Your subtitles library
+
+![The library, grouped by show with season and episode ranges](Readme/library.png)
+
+Click **View** on an episode to read its transcript or download it as an `.srt` file:
+
+![Transcript view with timestamps](Readme/transcript.png)
+
 Turn off the platform's own subtitles while using Dubtitles.
+
+![Dubtitles icon states](Readme/icon-states.png)
 
 Chrome only allows recording a tab after you have clicked the Dubtitles icon in that tab. If recording is needed and that hasn't happened yet, the icon shows an amber **!** and opening the panel once starts it. After that, Dubtitles keeps recording missing parts in that tab, including the next episodes when autoplay moves on. While recording, the icon shows a red **REC**, and the Mac is kept from idle sleep (keep the lid open). Recording pauses after 10 minutes without playback, for example at an "Are you still watching?" prompt.
 
@@ -61,6 +84,8 @@ uv run dubtitles file path/to/episode.mp4 --language de
 4. Open **Your subtitles library**, click **Import…** and pick the file.
 5. Turn Dubtitles on for the streaming site and play the episode. The imported subtitles appear as usual. Nothing is recorded on that computer.
 
+<p align="center"><img src="Readme/popup-imported.png" width="230" alt="Panel showing imported subtitles on a computer without the companion"><br><em>Imported subtitles on a computer without the companion</em></p>
+
 Importing again replaces earlier imports of the same episodes instead of adding duplicates. The export file is for moving subtitles between your own devices only; see [Personal use only](#personal-use-only).
 
 ### Where files go
@@ -70,6 +95,8 @@ Importing again replaces earlier imports of the same episodes instead of adding 
 - **Imported subtitles** are stored inside the browser extension's own storage.
 
 None of these are inside the repository.
+
+The screenshots in this README use made-up shows and sample dialogue.
 
 ## Personal use only
 

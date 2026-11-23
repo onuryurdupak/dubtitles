@@ -23,8 +23,12 @@ _lock = threading.RLock()
 def _read(path: Path, default):
     try:
         return json.loads(path.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return default
+
+
+def _folders(parent: Path) -> list[Path]:
+    return [d for d in parent.iterdir() if d.is_dir() and not d.name.startswith(".")] if parent.is_dir() else []
 
 
 def _write(path: Path, data) -> None:
@@ -85,9 +89,7 @@ def save_details(key: str, found: dict) -> None:
 
 def library() -> list[dict]:
     entries = []
-    if not EPISODES.exists():
-        return entries
-    for folder in EPISODES.iterdir():
+    for folder in _folders(EPISODES):
         ep = _read(folder / "episode.json", None)
         if not ep or not ep.get("cues"):
             continue
@@ -106,9 +108,7 @@ def library() -> list[dict]:
 
 def export_all() -> list[dict]:
     out = []
-    if not EPISODES.exists():
-        return out
-    for folder in EPISODES.iterdir():
+    for folder in _folders(EPISODES):
         ep = _read(folder / "episode.json", None)
         if ep and ep.get("cues"):
             out.append({
@@ -162,7 +162,7 @@ def remove_job(job_id: str) -> None:
 
 
 def all_jobs() -> list[str]:
-    return sorted(d.name for d in JOBS.iterdir()) if JOBS.exists() else []
+    return sorted(d.name for d in _folders(JOBS))
 
 
 def jobs_for(key: str, language: str) -> list[dict]:

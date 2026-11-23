@@ -446,10 +446,14 @@ const PAGE_ONLY = new Set([
 ]);
 let queue = Promise.resolve();
 
+function fromExtensionPage(sender) {
+  return !sender.tab || (sender.url || "").startsWith(chrome.runtime.getURL(""));
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.target === "offscreen" || message.type === "timeline") return false;
   const handler = handlers[message.type];
-  if (!handler || (PAGE_ONLY.has(message.type) && sender.tab)) return false;
+  if (!handler || (PAGE_ONLY.has(message.type) && !fromExtensionPage(sender))) return false;
   const run = () => handler(message, sender);
   const result = PARALLEL.has(message.type) ? run() : (queue = queue.then(run, run));
   result.then(sendResponse).catch((err) => sendResponse({ ok: false, error: err.message }));
