@@ -4,6 +4,7 @@ const key = params.get("key") || "";
 const language = params.get("lang") || "";
 let cues = [];
 let label = key;
+let offline = false;
 
 function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -37,7 +38,10 @@ function render() {
     li.append(time, text);
     return li;
   }));
-  const message = !cues.length ? "No subtitles found for this episode." : !visible.length ? "No lines match your search." : "";
+  const missing = offline
+    ? "The companion app isn't running, so subtitles saved on this Mac can't be shown. Start it in the dubtitles folder with make start, then reload this page."
+    : "No subtitles found for this episode.";
+  const message = !cues.length ? missing : !visible.length ? "No lines match your search." : "";
   $("message").hidden = !message;
   $("message").textContent = message;
 }
@@ -48,6 +52,7 @@ async function load() {
     chrome.runtime.sendMessage({ type: "library" }),
   ]);
   cues = ep?.cues || [];
+  offline = !lib?.server && !!lib?.companionSeen;
   const entry = (lib?.entries || []).find((e) => e.key === key && e.language === language);
   const d = entry?.details || {};
   const code = d.season != null && d.episode != null ? ` · S${d.season} E${d.episode}` : "";

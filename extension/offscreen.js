@@ -110,24 +110,29 @@ async function stopCapture() {
 }
 
 async function upload(segment) {
-  const body = {
-    ...segment.meta,
-    samples: segment.samples,
-    recStart: segment.recStart,
-    recEnd: segment.recEnd,
-    mime: MIME,
-  };
-  const created = await fetch(SERVER + "/jobs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!created.ok) throw new Error(`create failed: ${created.status}`);
-  const { id } = await created.json();
+  // A retry sends the audio to the job created earlier. A new job each time would leave the
+  // earlier one behind without audio, and the companion would count that part as still waiting.
+  if (!segment.jobId) {
+    const body = {
+      ...segment.meta,
+      samples: segment.samples,
+      recStart: segment.recStart,
+      recEnd: segment.recEnd,
+      mime: MIME,
+    };
+    const created = await fetch(SERVER + "/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!created.ok) throw new Error(`create failed: ${created.status}`);
+    segment.jobId = (await created.json()).id;
+  }
   const audio = new Blob(segment.chunks, { type: MIME });
-  const put = await fetch(`${SERVER}/jobs/${id}/audio`, { method: "PUT", body: audio });
+  const put = await fetch(`${SERVER}/jobs/${segment.jobId}/audio`, { method: "PUT", body: audio });
+  if (put.status === 404) segment.jobId = null;
   if (!put.ok) throw new Error(`audio upload failed: ${put.status}`);
-  return id;
+  return segment.jobId;
 }
 
 async function uploadWithRetry(segment) {
@@ -161,6 +166,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     for (const segment of [capture.segment, capture.closing]) {
       if (segment && message.sample.k === segment.meta.key && message.sample.l === segment.meta.language) {
         segment.samples.push(message.sample);
+        // The player often reports the episode's length only after recording has started.
+        const d = message.sample.d;
+        if (Number.isFinite(d) && d > 0) segment.meta.duration = d;
         if (message.sample.p) capture.lastPlaying = Date.now();
       }
     }

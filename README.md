@@ -22,16 +22,19 @@ Everything runs locally: a Chrome extension records and displays, and a companio
    brew install ffmpeg uv
    ```
 
-2. Start the companion and leave its Terminal window open while you use Dubtitles. The first transcription downloads the AI models.
+2. Start the companion from the repository folder. It runs in the background, so you can close the Terminal window. The first transcription downloads the AI models.
 
    ```bash
-   cd companion
-   uv run dubtitles serve
+   make start
    ```
+
+   Stop it with `make stop`. It doesn't start again by itself after a restart of the Mac, so run `make start` again then. Running `make start` while it is already running does nothing. When it isn't running, the Dubtitles panel and the library show **Run the companion app**, because your saved subtitles and recording need it.
+
+   To run it in the foreground instead and see its output in the Terminal window, run `cd companion` and then `uv run dubtitles serve`, and stop it with Ctrl-C.
 
 3. Load the extension: open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the `extension` folder. Reload any streaming tabs that were already open.
 
-   The extension always gets the ID `bmllomfcalgbipbklfanambicnajkiio`, and the companion only accepts requests from that ID, so other extensions and websites can't read or change your subtitles. If you change the `key` in `extension/manifest.json`, start the companion with `DUBTITLES_EXTENSION_ID=<new id> uv run dubtitles serve`.
+   The extension always gets the ID `bmllomfcalgbipbklfanambicnajkiio`, and the companion only accepts requests from that ID, so other extensions and websites can't read or change your subtitles. If you change the `key` in `extension/manifest.json`, start the companion with `DUBTITLES_EXTENSION_ID=<new id> make start`.
 
 ## Usage
 
@@ -52,7 +55,7 @@ Click the Dubtitles icon to open its panel:
 - **Play sound while recording.** Turn it off to record silently, for example when leaving episodes playing on their own. It only affects the tab being recorded, and only while it records.
 - **Status.** Shows whether Dubtitles is recording, transcribing or showing subtitles, and how much of the episode is covered.
 - **Delete subtitles for this episode.** Removes the episode's subtitles in the selected language, for example if they look wrong. With Dubtitles on, the episode is recorded again as you watch.
-- **Your subtitles library.** Opens a page listing everything you have, searchable by show name. Each show appears once with its platform, languages and recorded episodes, for example `S3 E1–23`. Click a show to see its episodes, how much of each is covered, and a link to open it. Season and episode numbers are read from the player page when the platform shows them; otherwise the episode is listed by its title. For each episode, **View** shows the full transcript with timestamps (and can download it as an `.srt` file), and **Delete** removes those subtitles.
+- **Your subtitles library.** Opens a page listing everything you have, searchable by show name. Each show appears once with its platform, languages and recorded episodes, for example `S3 E1–23`. Click a show to see its episodes, how much of each is covered, and a link to open it. Season and episode numbers and episode titles are read from the player page when the platform shows them; otherwise the episode is listed by its title. For an older episode without them, click **Open** and let it play for a few seconds. For each episode, **View** shows the full transcript with timestamps (and can download it as an `.srt` file), and **Delete** removes those subtitles.
 
 <p align="center"><img src="Readme/popup-paused.png" width="230" alt="Panel when Dubtitles is paused in this tab"><br><em>Paused in one tab with "Active in this tab"</em></p>
 
@@ -93,6 +96,7 @@ Importing again replaces earlier imports of the same episodes instead of adding 
 - **Recordings** are kept in the system's temporary folder only until they are transcribed, then deleted.
 - **Subtitles** are stored in `~/Library/Application Support/dubtitles`.
 - **Imported subtitles** are stored inside the browser extension's own storage.
+- **The companion's log**, when started with `make start`, is `~/Library/Logs/dubtitles/companion.log`.
 
 None of these are inside the repository.
 

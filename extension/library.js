@@ -17,6 +17,8 @@ const EPISODE_KEY = /^[a-z0-9.-]+\.[a-z]{2,}(:\d{1,5})?(\/[^\s@\\]*)?$/i;
 const $ = (id) => document.getElementById(id);
 let shows = [];
 let serverUp = true;
+let companionSeen = false;
+let retry = null;
 const opened = new Set();
 let pendingDelete = null;
 
@@ -168,10 +170,12 @@ function render() {
   $("shows").replaceChildren(...visible.map(renderShow));
   const total = shows.reduce((n, s) => n + s.episodes.length, 0);
   $("summary").textContent = `${shows.length} ${shows.length === 1 ? "show" : "shows"} · ${total} ${total === 1 ? "video" : "videos"}`;
-  const offline = serverUp ? "" : " The companion isn't running, so only imported subtitles are listed.";
-  const message = !shows.length
+  const offline = serverUp || companionSeen ? "" : " The companion isn't running, so only imported subtitles are listed.";
+  $("offline").hidden = serverUp || !companionSeen;
+  const nothing = $("offline").hidden
     ? `Nothing yet. Turn Dubtitles on for a site and play an episode, or import subtitles.${offline}`
-    : !visible.length ? "No shows match your search." : offline.trim();
+    : "";
+  const message = !shows.length ? nothing : !visible.length ? "No shows match your search." : offline.trim();
   $("message").hidden = !message;
   $("message").textContent = message;
 }
@@ -179,8 +183,11 @@ function render() {
 async function load() {
   const res = await chrome.runtime.sendMessage({ type: "library" });
   serverUp = !!res?.server;
+  companionSeen = !!res?.companionSeen;
   shows = build(res?.entries || []);
   render();
+  clearTimeout(retry);
+  if (!serverUp && companionSeen) retry = setTimeout(load, 3000);
 }
 
 function askDelete(ep, language, showName) {

@@ -14,7 +14,9 @@ DATA = Path(os.environ.get("DUBTITLES_HOME", Path.home() / "Library/Application 
 TEMP = Path(os.environ.get("DUBTITLES_TMP", Path(tempfile.gettempdir()) / "dubtitles"))
 EPISODES = DATA / "episodes"
 DETAILS = DATA / "details"
-DETAIL_FIELDS = ("show", "season", "episode", "episodeTitle", "pageTitle")
+DETAIL_FIELDS = ("show", "season", "episode", "episodeTitle", "pageTitle", "playStart", "playEnd")
+# The playable part of the video's timeline, as the player reports it (see playable_span).
+TIME_FIELDS = ("playStart", "playEnd")
 JOBS = TEMP / "jobs"
 
 _lock = threading.RLock()
@@ -81,10 +83,32 @@ def save_details(key: str, found: dict) -> None:
             if field in ("season", "episode"):
                 if isinstance(value, int) and 0 <= value < 1000:
                     merged[field] = value
+            elif field in TIME_FIELDS:
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 100000:
+                    merged[field] = round(float(value), 1)
             elif isinstance(value, str) and value.strip():
                 merged[field] = value.strip()[:300]
         if merged != current:
             _write(_details_path(key), merged)
+
+
+def playable_span(ep: dict, found: dict) -> tuple[float, float] | None:
+    """The part of the timeline a percentage is measured against.
+
+    That's the playable range the player reported if there is one. Some platforms start the
+    episode later than 0, for example after a logo screen, and that part can never be recorded.
+    Otherwise it's the whole video.
+    """
+    start, end = found.get("playStart"), found.get("playEnd")
+    if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end - start >= 60:
+        return float(start), float(end)
+    return (0.0, float(ep["duration"])) if ep.get("duration") else None
+
+
+def covered_in(intervals: list, span: tuple[float, float] | None) -> float:
+    if not span:
+        return sum(b - a for a, b in intervals)
+    return sum(max(0.0, min(b, span[1]) - max(a, span[0])) for a, b in intervals)
 
 
 def library() -> list[dict]:
@@ -93,15 +117,17 @@ def library() -> list[dict]:
         ep = _read(folder / "episode.json", None)
         if not ep or not ep.get("cues"):
             continue
+        found = details(ep["key"])
+        span = playable_span(ep, found)
         entries.append({
             "key": ep["key"],
             "language": ep.get("language", "de"),
             "title": ep.get("title", ""),
-            "duration": ep.get("duration"),
-            "covered": round(sum(b - a for a, b in ep.get("coverage", [])), 1),
+            "duration": round(span[1] - span[0], 1) if span else None,
+            "covered": round(covered_in(ep.get("coverage", []), span), 1),
             "lines": len(ep["cues"]),
             "updated": (folder / "episode.json").stat().st_mtime,
-            "details": details(ep["key"]),
+            "details": found,
         })
     return entries
 
@@ -165,12 +191,21 @@ def all_jobs() -> list[str]:
     return sorted(d.name for d in _folders(JOBS))
 
 
+# The extension retries an audio upload for about 5 minutes. A job still without audio after this
+# long won't get any, so it no longer counts as waiting and that part can be recorded again.
+ABANDONED_UPLOAD_SECONDS = 600
+
+
 def jobs_for(key: str, language: str) -> list[dict]:
     found = []
+    now = time.time()
     for job_id in all_jobs():
         meta = job_meta(job_id)
-        if meta.get("key") == key and meta.get("language") == language and not meta.get("cancelled"):
-            found.append({"id": job_id, "coverage": meta.get("coverage", []), **job_status(job_id)})
+        if meta.get("key") != key or meta.get("language") != language or meta.get("cancelled"):
+            continue
+        if not audio_path(job_id).exists() and now - meta.get("created", now) > ABANDONED_UPLOAD_SECONDS:
+            continue
+        found.append({"id": job_id, "coverage": meta.get("coverage", []), **job_status(job_id)})
     return found
 
 

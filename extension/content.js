@@ -15,6 +15,7 @@
     video: null,
     key: null,
     episode: null,
+    loadedFor: null,
     offline: false,
     cues: [],
     starts: [],
@@ -30,13 +31,14 @@
     shown: null,
     pollTimer: null,
     sentDetails: "",
+    foundEpisode: {},
     lastDetailsCheck: 0,
     stopped: false,
     timer: null,
   };
 
   const SEASON_EPISODE = [
-    /\bS(?:eason)?\s*(\d{1,2})\s*[:.,\-|·]?\s*E(?:p(?:isode)?)?\.?\s*(\d{1,3})\b/i,
+    /\bS(?:eason|t\.?)?\s*(\d{1,2})\s*[:.,\-|·]?\s*(?:E(?:p(?:isode)?)?|F(?:olge)?)\.?\s*(\d{1,3})\b/i,
     /\b(?:Season|Staffel|Temporada|Saison|Stagione|Seizoen|Sezon|Säsong|Sæson|Sesong|Kausi)\s*(\d{1,2})\b\D{0,25}?(?:Episode|Folge|Episodio|Épisode|Aflevering|Bölüm|Odcinek|Avsnitt|Afsnit|Episodi|Jakso|Ep\.?)\s*(\d{1,3})\b/i,
     /\b(\d{1,2})\.\s*(?:Sezon|Staffel)\b\D{0,10}?(\d{1,3})\.\s*(?:Bölüm|Folge)\b/i,
   ];
@@ -48,24 +50,61 @@
     return PLATFORM_ONLY.test(t) ? "" : t;
   }
 
+  const TITLE_SELECTOR = '[data-uia*="title" i], [class*="title" i], [data-testid*="title" i], [aria-label*="season" i], [aria-label*="staffel" i], [aria-label*="episode" i], [aria-label*="folge" i]';
+  // Cards for the next or another episode carry their own season and episode numbers.
+  const OTHER_EPISODE = /up[\s_-]?next|next[\s_-]?(?:episode|up|video|title|card)|prev(?:ious)?[\s_-]?episode|autoplay|recommend|suggest|related|nächste|vorherige|weitere folge/i;
+  // Near the end, players show the next episode's code, sometimes without marking it as such.
+  const END_GUARD = 180;
+
+  function aboutOtherEpisode(el) {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement || node.getRootNode()?.host) {
+      const marks = [node.id, node.className?.baseVal ?? node.className, node.getAttribute("data-testid"), node.getAttribute("data-uia"), node.getAttribute("aria-label")];
+      if (marks.some((m) => typeof m === "string" && OTHER_EPISODE.test(m))) return true;
+    }
+    return false;
+  }
+
+  // Players such as Disney+'s are built from web components, so look inside their shadow roots too.
+  function titleElements(root, out, depth = 0) {
+    for (const el of root.querySelectorAll(TITLE_SELECTOR)) {
+      if (out.length >= 120) return out;
+      out.push(el);
+    }
+    if (depth < 4) for (const el of root.querySelectorAll("*")) if (el.shadowRoot) titleElements(el.shadowRoot, out, depth + 1);
+    return out;
+  }
+
   function titleTexts() {
-    const selector = '[data-uia*="title" i], [class*="title" i], [data-testid*="title" i], [aria-label*="season" i], [aria-label*="staffel" i]';
     const out = [];
-    for (const el of [...document.querySelectorAll(selector)].slice(0, 80)) {
-      const text = (el.innerText || el.getAttribute("aria-label") || "").trim();
+    for (const el of titleElements(document, [])) {
+      if (aboutOtherEpisode(el)) continue;
+      const text = (el.innerText || el.textContent || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
       if (text.length > 1 && text.length < 200) out.push(text);
     }
     return out;
   }
 
-  function findSeasonEpisode(texts) {
+  function seasonEpisodes(texts) {
+    const found = [];
     for (const text of texts) {
       for (const pattern of SEASON_EPISODE) {
         const m = text && text.match(pattern);
-        if (m) return { season: Number(m[1]), episode: Number(m[2]) };
+        if (!m) continue;
+        // Players often write the title right after the code, as in "S1:E3 Sweet Taste of Liberty".
+        const rest = text.slice(m.index + m[0].length).replace(/^[\s:·\-–—"„“]+|["“”\s]+$/g, "");
+        found.push({ season: Number(m[1]), episode: Number(m[2]), titleAfter: rest.length < 120 ? rest : "" });
+        break;
       }
     }
-    return {};
+    return found;
+  }
+
+  // Only trust a code when the page shows a single one. Two different codes usually mean one of
+  // them belongs to another episode, such as the next one, and there's no telling which.
+  function findSeasonEpisode(texts) {
+    const found = seasonEpisodes(texts);
+    if (new Set(found.map((f) => `${f.season}x${f.episode}`)).size !== 1) return {};
+    return found.find((f) => f.titleAfter) || found[0];
   }
 
   function detectDetails() {
@@ -79,9 +118,15 @@
 
     const show = youtube ? media.artist || page : netflixShow || page || cleanTitle(media.album) || cleanTitle(media.title);
     let episodeTitle = youtube ? page || media.title : netflixEpisode || (media.title && media.title !== show ? media.title : "");
-    const se = findSeasonEpisode([media.title, media.artist, media.album, ...titleTexts(), document.title]);
+    const v = state.video;
+    const d = duration();
+    const nearEnd = d && v && v.currentTime > d - END_GUARD;
+    const { titleAfter, ...se } = nearEnd ? {} : findSeasonEpisode([media.title, media.artist, media.album, ...titleTexts(), document.title]);
     episodeTitle = episodeTitle.replace(SEASON_EPISODE[0], "").replace(/^[\s:·\-–—"]+|["\s]+$/g, "");
-    return { show, episodeTitle, pageTitle: document.title, ...se };
+    if ((!episodeTitle || episodeTitle === show) && titleAfter && titleAfter !== show) episodeTitle = titleAfter;
+    const range = playableRange();
+    const play = range ? { playStart: range[0], playEnd: range[1] } : {};
+    return { show, episodeTitle, pageTitle: document.title, ...se, ...play };
   }
 
   function reportDetails() {
@@ -89,6 +134,12 @@
     if (Date.now() - state.lastDetailsCheck < 5000) return;
     state.lastDetailsCheck = Date.now();
     const found = detectDetails();
+    // Keep the first season and episode found for a video, so a later "next episode" card can't replace them.
+    const first = state.foundEpisode[state.key];
+    if (first) Object.assign(found, first);
+    else if (found.season != null && found.episode != null) {
+      state.foundEpisode[state.key] = { season: found.season, episode: found.episode, ...(found.episodeTitle ? { episodeTitle: found.episodeTitle } : {}) };
+    }
     const signature = state.key + JSON.stringify(found);
     if (signature === state.sentDetails) return;
     state.sentDetails = signature;
@@ -183,6 +234,27 @@
     return Number.isFinite(d) && d > 0 ? d : null;
   }
 
+  // The part of the video's timeline that can actually be played, as the player reports it. On some
+  // platforms it doesn't start at 0, for example when a logo screen comes before the episode.
+  function playableRange() {
+    const s = state.video?.seekable;
+    if (!s || !s.length) return null;
+    const start = s.start(0);
+    const end = s.end(s.length - 1);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 60) return null;
+    const d = duration();
+    if (d && end > d + 1) return null;
+    return [Math.round(start * 10) / 10, Math.round(end * 10) / 10];
+  }
+
+  // What a percentage is measured against: the playable range, or else the whole video.
+  function span() {
+    const range = playableRange();
+    if (range) return range;
+    const d = duration();
+    return d ? [0, d] : null;
+  }
+
   function union(intervals) {
     const sorted = intervals.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
     const out = [];
@@ -203,15 +275,23 @@
   }
 
   function fraction(intervals) {
-    const d = duration();
-    if (!d) return 0;
+    const range = span();
+    if (!range) return 0;
+    const [from, to] = range;
     const all = state.open ? union([...intervals, [state.open[0], state.open[1]]]) : intervals;
-    return Math.min(1, all.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, d) - Math.max(a, 0)), 0) / d);
+    return Math.min(1, all.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, to) - Math.max(a, from)), 0) / (to - from));
+  }
+
+  function episodeId() {
+    return `${state.key}|${state.language}`;
   }
 
   function wantsRecording() {
     const v = state.video;
     if (!state.enabled || !v || !state.key || state.offline || adShowing()) return false;
+    // Until the episode's saved subtitles have loaded, every part looks missing. Recording then
+    // would transcribe parts again and replace good subtitles, so wait for them.
+    if (state.loadedFor !== episodeId()) return false;
     if (Date.now() - state.lastPlaying > IDLE_LIMIT_MS) return false;
     if (fraction(knownCoverage()) >= COMPLETE) return false;
     return !covered(v.currentTime);
@@ -241,7 +321,7 @@
     if (!state.recording && (!state.lastWant || state.status === "other-tab")) return;
     send({
       type: "timeline",
-      sample: { k: state.key, l: state.language, w: Date.now(), t: v.currentTime, p: playing(), r: v.playbackRate },
+      sample: { k: state.key, l: state.language, w: Date.now(), t: v.currentTime, p: playing(), r: v.playbackRate, d: duration() },
     });
   }
 
@@ -374,10 +454,13 @@
     if (key !== state.key || language !== state.language) return;
     state.offline = !res || !!res.offline;
     if (res && (!state.offline || res.imported)) {
+      const firstLoad = state.loadedFor !== episodeId();
       state.episode = res;
       state.cues = res.cues || [];
       state.starts = state.cues.map((c) => c.start);
       state.shown = undefined;
+      state.loadedFor = episodeId();
+      if (firstLoad) evaluate(true);
     }
     const busy = state.offline || state.recording || (res?.jobs || []).length > 0;
     state.pollTimer = setTimeout(loadEpisode, busy ? 10000 : 60000);
@@ -385,6 +468,7 @@
 
   function resetEpisode() {
     state.episode = null;
+    state.loadedFor = null;
     state.cues = [];
     state.starts = [];
     state.local = [];

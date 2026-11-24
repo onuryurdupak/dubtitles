@@ -79,6 +79,12 @@ header { display: flex; align-items: center; justify-content: space-between; }
 .status-title { font-weight: 650; }
 .status-detail { margin: 4px 0 0; color: var(--muted); }
 .status-detail:empty { display: none; }
+.status-command {
+  display: block; margin-top: 8px; padding: 6px 8px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border);
+  font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace; user-select: all;
+}
+.status-command[hidden] { display: none; }
 .indicator { width: 9px; height: 9px; border-radius: 50%; background: var(--tone); flex: none; }
 
 .tone-muted { --tone: var(--muted); }

@@ -10,11 +10,27 @@ async function api(path, options = {}) {
 }
 
 async function serverUp() {
+  let up = false;
   try {
-    return (await api("/health")).ok === true;
-  } catch {
-    return false;
-  }
+    up = (await api("/health")).ok === true;
+  } catch {}
+  if (up) await rememberCompanion();
+  return up;
+}
+
+// True once the companion has answered in this browser, so devices that only
+// use imported subtitles aren't told to start a companion they can't run.
+let companionSeen = null;
+
+async function rememberCompanion() {
+  if (companionSeen) return;
+  companionSeen = true;
+  await chrome.storage.local.set({ companionSeen: true });
+}
+
+async function seenCompanion() {
+  if (companionSeen === null) ({ companionSeen } = await chrome.storage.local.get({ companionSeen: false }));
+  return companionSeen;
 }
 
 async function settings() {
@@ -249,6 +265,7 @@ async function status({ tabId, domain }) {
   const { sound, language } = await settings();
   return {
     server: await serverUp(),
+    companionSeen: await seenCompanion(),
     enabled: await siteEnabled(domain),
     tabOn: !tabOff.includes(tabId),
     domain,
@@ -320,8 +337,15 @@ async function saveDetails({ key, details }) {
   return { ok: true };
 }
 
-function coveredSeconds(coverage) {
-  return (coverage || []).reduce((sum, [a, b]) => sum + (b - a), 0);
+// Same as playable_span in the companion: the playable range the player reported, else the whole video.
+function playableSpan(ep) {
+  const { playStart, playEnd } = ep.details || {};
+  if (Number.isFinite(playStart) && Number.isFinite(playEnd) && playEnd - playStart >= 60) return [playStart, playEnd];
+  return ep.duration ? [0, ep.duration] : null;
+}
+
+function coveredSeconds(coverage, span) {
+  return (coverage || []).reduce((sum, [a, b]) => sum + (span ? Math.max(0, Math.min(b, span[1]) - Math.max(a, span[0])) : b - a), 0);
 }
 
 async function library() {
@@ -329,6 +353,7 @@ async function library() {
   let server = true;
   try {
     local = await api("/library");
+    await rememberCompanion();
   } catch {
     server = false;
   }
@@ -336,19 +361,20 @@ async function library() {
   const entries = local.map((e) => ({ ...e, source: "mac" }));
   for (const ep of await allImported()) {
     if (seen.has(`${ep.key}|${ep.language}`)) continue;
+    const span = playableSpan(ep);
     entries.push({
       key: ep.key,
       language: ep.language,
       title: ep.title || "",
-      duration: ep.duration,
-      covered: coveredSeconds(ep.coverage),
+      duration: span ? span[1] - span[0] : null,
+      covered: coveredSeconds(ep.coverage, span),
       lines: (ep.cues || []).length,
       updated: (ep.importedAt || 0) / 1000,
       details: ep.details || {},
       source: "imported",
     });
   }
-  return { server, entries };
+  return { server, companionSeen: await seenCompanion(), entries };
 }
 
 async function exportAll() {
@@ -381,6 +407,9 @@ function cleanDetails(details) {
   }
   for (const field of ["season", "episode"]) {
     if (Number.isInteger(details[field]) && details[field] >= 0 && details[field] < 1000) out[field] = details[field];
+  }
+  for (const field of ["playStart", "playEnd"]) {
+    if (Number.isFinite(details[field]) && details[field] >= 0 && details[field] < 100000) out[field] = details[field];
   }
   return out;
 }

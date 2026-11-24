@@ -23,6 +23,8 @@ async function tabInfo() {
   }
 }
 
+const START_COMMAND = "make start";
+
 function pct(x) {
   return `${Math.round(x * 100)}%`;
 }
@@ -36,6 +38,16 @@ function describe(status, info) {
     return { tone: "muted", title: "Paused in this tab", detail: `Dubtitles is on for ${status.domain} but does nothing in this tab.` };
   }
   if (!info.hasVideo) return { tone: "muted", title: "No video on this page" };
+  if (!status.server && status.companionSeen) {
+    return {
+      tone: "amber",
+      title: "Run the companion app",
+      detail: info.cues
+        ? "It isn't running, so only imported subtitles are shown and nothing is recorded. Start it in the dubtitles folder:"
+        : "It isn't running, so your saved subtitles can't be shown and nothing is recorded. Start it in the dubtitles folder:",
+      command: START_COMMAND,
+    };
+  }
   if (!status.server) {
     if (info.cues) {
       return { tone: "green", title: "Showing imported subtitles", detail: "Recording needs the Dubtitles companion, which runs on a Mac." };
@@ -43,7 +55,8 @@ function describe(status, info) {
     return {
       tone: "muted",
       title: "No subtitles for this episode",
-      detail: "The companion isn't running, so nothing is recorded. On a Mac, start it with: cd companion && uv run dubtitles serve. Otherwise, import subtitles in the library.",
+      detail: "Recording needs the Dubtitles companion, which runs on a Mac. Start it in the dubtitles folder, or import subtitles in the library.",
+      command: START_COMMAND,
     };
   }
 
@@ -117,6 +130,8 @@ async function refresh() {
   $("status").className = `status tone-${view.tone} ${view.cls || ""}`;
   $("status-title").textContent = view.title;
   $("status-detail").textContent = view.detail || "";
+  $("status-command").hidden = !view.command;
+  $("status-command").textContent = view.command || "";
   renderCoverage(status, info);
 
   $("delete").disabled = !info?.hasData;

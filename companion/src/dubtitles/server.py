@@ -2,6 +2,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -25,7 +26,10 @@ MAX_JSON_BYTES = 16 * 1024 * 1024
 MAX_AUDIO_BYTES = 512 * 1024 * 1024
 MAX_KEEP_AWAKE = 600
 MAX_ATTEMPTS = 3
-SILENT_LIMIT = 120.0
+# Recordings arrive in pieces of about a minute. A piece this long without a single word is more
+# likely silent audio (for example the player muted) than a real quiet stretch, so it isn't saved
+# and that part is recorded again. Shorter quiet stretches are saved, so they aren't recorded over and over.
+SILENT_LIMIT = 45.0
 STALE_JOB_SECONDS = 7 * 24 * 3600
 
 jobs: queue.Queue[str] = queue.Queue()
@@ -149,8 +153,8 @@ def run(job_id: str) -> None:
     new_coverage = meta.get("coverage", [])
 
     if not cues and coverage.total(new_coverage) > SILENT_LIMIT:
-        minutes = coverage.total(new_coverage) / 60
-        print(f"[{job_id}] no speech found in {minutes:.0f} min, not saved", flush=True)
+        seconds = coverage.total(new_coverage)
+        print(f"[{job_id}] no speech found in {seconds:.0f} s, not saved", flush=True)
         store.remove_job(job_id)
         return
 
@@ -287,8 +291,14 @@ class Handler(BaseHTTPRequestHandler):
             audio = self._body(MAX_AUDIO_BYTES)
             if audio is None:
                 return
-            store.audio_path(job_id).write_bytes(audio)
-            store.set_job_status(job_id, "queued")
+            with store._lock:
+                # A retry whose earlier attempt arrived after all: the job is already queued.
+                if store.audio_path(job_id).exists():
+                    return self._send(HTTPStatus.OK, {"id": job_id})
+                tmp = store.audio_path(job_id).with_suffix(".part")
+                tmp.write_bytes(audio)
+                tmp.replace(store.audio_path(job_id))
+                store.set_job_status(job_id, "queued")
             jobs.put(job_id)
             return self._send(HTTPStatus.OK, {"id": job_id})
         self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
@@ -319,7 +329,12 @@ def resume_jobs() -> None:
         jobs.put(job_id)
 
 
+def stop_on_sigterm(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
 def serve() -> None:
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
     store.migrate_old_layout()
     resume_jobs()
     threading.Thread(target=worker, daemon=True).start()
