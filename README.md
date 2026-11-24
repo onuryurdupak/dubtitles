@@ -96,7 +96,7 @@ Importing again replaces earlier imports of the same episodes instead of adding 
 - **Recordings** are kept in the system's temporary folder only until they are transcribed, then deleted.
 - **Subtitles** are stored in `~/Library/Application Support/dubtitles`.
 - **Imported subtitles** are stored inside the browser extension's own storage.
-- **The companion's log**, when started with `make start`, is `~/Library/Logs/dubtitles/companion.log`.
+- **The companion's log**, when started with `make start`, is `~/Library/Logs/dubtitles/companion.log`. When a recording stops, it says why, for example "inside the part already recorded" or "tab closed".
 
 None of these are inside the repository.
 

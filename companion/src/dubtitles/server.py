@@ -143,6 +143,8 @@ def run(job_id: str) -> None:
     key, language = meta["key"], meta.get("language", "de")
     store.update_job_meta(job_id, attempts=meta.get("attempts", 0) + 1)
     print(f"[{job_id}] {meta.get('title', '')}", flush=True)
+    if meta.get("stopReason"):
+        print(f"[{job_id}] recording stopped: {str(meta['stopReason'])[:300]}", flush=True)
     store.set_job_status(job_id, "processing", "separating", 0.0)
 
     def report(stage: str, fraction: float) -> None:
@@ -240,6 +242,7 @@ class Handler(BaseHTTPRequestHandler):
                 "language": language,
                 "coverage": ep.get("coverage", []),
                 "cues": ep.get("cues", []),
+                "details": {k: v for k, v in store.details(key).items() if k in store.TIME_FIELDS},
                 "jobs": [{k: j.get(k) for k in ("state", "stage", "progress", "error")} for j in pending],
                 "pendingCoverage": coverage.union(
                     [tuple(i) for j in pending if j.get("state") != "error" for i in j["coverage"]]

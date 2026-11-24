@@ -49,7 +49,7 @@ function newSegment(meta) {
 
 function startSegment(meta) {
   if (capture.segment?.meta.key === meta.key && capture.segment.meta.language === meta.language) return;
-  if (capture.segment) endSegment();
+  if (capture.segment) endSegment(`switched to ${meta.key}`);
   capture.segment = newSegment(meta);
   capture.lastPlaying = Date.now();
   keepAwake(180);
@@ -77,10 +77,12 @@ function finishClosing() {
   finishSegment(closing);
 }
 
-function endSegment() {
+// The reason is logged by the companion, so a recording that ends early can be explained.
+function endSegment(reason) {
   const segment = capture?.segment;
   if (!segment) return;
   capture.segment = null;
+  segment.stopReason = reason || "";
   applyGain();
   finishSegment(segment);
 }
@@ -95,11 +97,11 @@ function rotate() {
   capture.closingTimer = setTimeout(finishClosing, OVERLAP_MS);
 }
 
-async function stopCapture() {
+async function stopCapture(reason) {
   if (!capture) return;
   const current = capture;
   finishClosing();
-  endSegment();
+  endSegment(reason || "recording ended");
   clearInterval(current.heartbeat);
   clearInterval(current.rotation);
   current.stream.getTracks().forEach((t) => t.stop());
@@ -118,6 +120,7 @@ async function upload(segment) {
       samples: segment.samples,
       recStart: segment.recStart,
       recEnd: segment.recEnd,
+      stopReason: segment.stopReason || "",
       mime: MIME,
     };
     const created = await fetch(SERVER + "/jobs", {
@@ -150,9 +153,9 @@ async function uploadWithRetry(segment) {
 
 const actions = {
   "capture-start": (m) => startCapture(m.streamId, m.sound, m.tabId),
-  "capture-stop": () => stopCapture(),
+  "capture-stop": (m) => stopCapture(m.reason),
   "segment-start": (m) => capture && startSegment(m.meta),
-  "segment-end": () => endSegment(),
+  "segment-end": (m) => endSegment(m.reason),
   sound: (m) => {
     if (!capture) return;
     capture.sound = m.sound;

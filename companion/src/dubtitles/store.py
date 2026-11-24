@@ -14,9 +14,12 @@ DATA = Path(os.environ.get("DUBTITLES_HOME", Path.home() / "Library/Application 
 TEMP = Path(os.environ.get("DUBTITLES_TMP", Path(tempfile.gettempdir()) / "dubtitles"))
 EPISODES = DATA / "episodes"
 DETAILS = DATA / "details"
-DETAIL_FIELDS = ("show", "season", "episode", "episodeTitle", "pageTitle", "playStart", "playEnd")
+DETAIL_FIELDS = ("show", "season", "episode", "episodeTitle", "pageTitle", "playStart", "playEnd", "playEndFrom")
 # The playable part of the video's timeline, as the player reports it (see playable_span).
 TIME_FIELDS = ("playStart", "playEnd")
+# Where the range came from: the player's progress bar, which knows the whole episode, or the part
+# of the video loaded so far, which can end too early.
+FROM_BAR = "progress bar"
 JOBS = TEMP / "jobs"
 
 _lock = threading.RLock()
@@ -78,6 +81,10 @@ def save_details(key: str, found: dict) -> None:
     with _lock:
         current = details(key)
         merged = {**current, "key": key}
+        from_bar = found.get("playEndFrom") == FROM_BAR
+        if current.get("playEndFrom") == FROM_BAR and not from_bar:
+            # A range from the progress bar is the real one, so a guess from the loaded part can't replace it.
+            found = {k: v for k, v in found.items() if k not in (*TIME_FIELDS, "playEndFrom")}
         for field in DETAIL_FIELDS:
             value = found.get(field)
             if field in ("season", "episode"):
@@ -85,7 +92,13 @@ def save_details(key: str, found: dict) -> None:
                     merged[field] = value
             elif field in TIME_FIELDS:
                 if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 100000:
-                    merged[field] = round(float(value), 1)
+                    value = round(float(value), 1)
+                    # Some players (Disney+) report only the part loaded so far as playable, so a later
+                    # visit can report less than an earlier one. Keep the widest range seen.
+                    old = current.get(field)
+                    if isinstance(old, (int, float)) and not from_bar:
+                        value = max(old, value) if field == "playEnd" else min(old, value)
+                    merged[field] = value
             elif isinstance(value, str) and value.strip():
                 merged[field] = value.strip()[:300]
         if merged != current:
@@ -95,14 +108,18 @@ def save_details(key: str, found: dict) -> None:
 def playable_span(ep: dict, found: dict) -> tuple[float, float] | None:
     """The part of the timeline a percentage is measured against.
 
-    That's the playable range the player reported if there is one. Some platforms start the
-    episode later than 0, for example after a logo screen, and that part can never be recorded.
-    Otherwise it's the whole video.
+    That's the playable range the player reported if there is one, otherwise the whole video.
+    Disney+ reports no length and only the part loaded so far as playable, so the range can end
+    too early. The video is at least as long as the furthest point recorded, so the end is never
+    before that.
     """
+    reach = max((float(b) for _, b in ep.get("coverage", [])), default=0.0)
     start, end = found.get("playStart"), found.get("playEnd")
     if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end - start >= 60:
-        return float(start), float(end)
-    return (0.0, float(ep["duration"])) if ep.get("duration") else None
+        return float(start), max(float(end), reach)
+    if ep.get("duration"):
+        return 0.0, max(float(ep["duration"]), reach)
+    return (0.0, reach) if reach >= 60 else None
 
 
 def covered_in(intervals: list, span: tuple[float, float] | None) -> float:

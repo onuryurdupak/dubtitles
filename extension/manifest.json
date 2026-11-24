@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Dubtitles",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzmnhproCMeBTFPYhI2LRsLAvn/eEKn5uoTmnatsfq9qBonsKGPXIHp7rXoiyhsmiOppL8NX8YABWz8bdtIu8qA/miNlZF+40hFpveDvpgXNBkh+rCgEpayc0YBTfwkt2nOwJtJSTaWKaszFa/879CWDyMufKX+IE2vq6Xp8sM1fRkfxh5fs+5fXfm1aQvkkMdN4zsSH+GO5XVhgUP0AAjldVeDR9hD/egafqmh+zEC5dXvjelmr5wrcSU0oQ++hyM0CQ3cdOC8qpC3saKNkDXFYHCZP4GLfGZYZVG9kvdlXZTMM1kjtWCbkwnL+cNu1q84uACyg6gK+22ywq8YKADQIDAQAB",
   "description": "Shows subtitles transcribed from a show's dubbed audio, recording any parts that are missing.",
   "permissions": [

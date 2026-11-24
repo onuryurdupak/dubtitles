@@ -151,18 +151,18 @@ async function applySound() {
   await tellOffscreen({ type: "sound", sound });
 }
 
-async function stopCapture() {
+async function stopCapture(reason) {
   const { capture } = await session();
   if (!capture) return;
   await saveSession({ capture: null });
-  await tellOffscreen({ type: "capture-stop" });
+  await tellOffscreen({ type: "capture-stop", reason });
 }
 
 async function setTab({ tabId, on }) {
   const { capture, needsClick, tabOff } = await session();
   const rest = tabOff.filter((id) => id !== tabId);
   await saveSession({ tabOff: on ? rest : [...rest, tabId], needsClick: on ? needsClick : needsClick.filter((id) => id !== tabId) });
-  if (!on && capture?.tabId === tabId) await stopCapture();
+  if (!on && capture?.tabId === tabId) await stopCapture("turned off for this tab");
   const { tabSites } = await session();
   await paintIcon(tabId, on && (await siteEnabled(tabSites[tabId])));
   tellTab(tabId, { type: "tab-override", off: !on });
@@ -192,7 +192,7 @@ async function want(message, sender) {
 
   if (!message.want) {
     if (capture?.tabId === tabId && capture.segmentKey) {
-      await tellOffscreen({ type: "segment-end" });
+      await tellOffscreen({ type: "segment-end", reason: message.reason || "" });
       await saveSession({ capture: { ...capture, segmentKey: null } });
       await applySound();
     }
@@ -247,7 +247,7 @@ async function setEnabled({ domain, enabled }) {
   await chrome.storage.local.set({ sites: { ...sites, [domain]: enabled } });
   if (!enabled) {
     const { capture, needsClick, tabSites } = await session();
-    if (capture?.domain === domain) await stopCapture();
+    if (capture?.domain === domain) await stopCapture("turned off for this site");
     await saveSession({ needsClick: needsClick.filter((id) => tabSites[id] !== domain) });
   }
   await paintAllIcons();
@@ -309,6 +309,7 @@ async function episode({ key, language }) {
       coverage: imported.coverage || [],
       pendingCoverage: [],
       cues: imported.cues || [],
+      details: imported.details || {},
       jobs: [],
       imported: true,
       offline: !res,
@@ -337,11 +338,14 @@ async function saveDetails({ key, details }) {
   return { ok: true };
 }
 
-// Same as playable_span in the companion: the playable range the player reported, else the whole video.
+// Same as playable_span in the companion: the range the player reported (from its progress bar
+// if it has one), else the whole video, and never ending before the furthest point recorded.
 function playableSpan(ep) {
   const { playStart, playEnd } = ep.details || {};
-  if (Number.isFinite(playStart) && Number.isFinite(playEnd) && playEnd - playStart >= 60) return [playStart, playEnd];
-  return ep.duration ? [0, ep.duration] : null;
+  const reach = Math.max(0, ...(ep.coverage || []).map(([, b]) => b));
+  if (Number.isFinite(playStart) && Number.isFinite(playEnd) && playEnd - playStart >= 60) return [playStart, Math.max(playEnd, reach)];
+  if (ep.duration) return [0, Math.max(ep.duration, reach)];
+  return reach >= 60 ? [0, reach] : null;
 }
 
 function coveredSeconds(coverage, span) {
@@ -402,7 +406,7 @@ function validEpisode(ep) {
 function cleanDetails(details) {
   const out = {};
   if (!details || typeof details !== "object") return out;
-  for (const field of ["show", "episodeTitle", "pageTitle"]) {
+  for (const field of ["show", "episodeTitle", "pageTitle", "playEndFrom"]) {
     if (typeof details[field] === "string") out[field] = details[field].slice(0, 300);
   }
   for (const field of ["season", "episode"]) {
@@ -446,7 +450,7 @@ async function importEpisodes({ episodes }) {
 }
 
 async function captureLost() {
-  await stopCapture();
+  await stopCapture("Chrome ended the tab's audio capture");
   return { ok: true };
 }
 
@@ -497,7 +501,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const { capture, needsClick, tabSites, tabOff } = await session();
-  if (capture?.tabId === tabId) await stopCapture();
+  if (capture?.tabId === tabId) await stopCapture("tab closed");
   const { [tabId]: gone, ...rest } = tabSites;
   await saveSession({ needsClick: needsClick.filter((id) => id !== tabId), tabSites: rest, tabOff: tabOff.filter((id) => id !== tabId) });
 });

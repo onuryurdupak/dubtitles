@@ -32,6 +32,7 @@
     pollTimer: null,
     sentDetails: "",
     foundEpisode: {},
+    bar: null,
     lastDetailsCheck: 0,
     stopped: false,
     timer: null,
@@ -124,8 +125,10 @@
     const { titleAfter, ...se } = nearEnd ? {} : findSeasonEpisode([media.title, media.artist, media.album, ...titleTexts(), document.title]);
     episodeTitle = episodeTitle.replace(SEASON_EPISODE[0], "").replace(/^[\s:·\-–—"]+|["\s]+$/g, "");
     if ((!episodeTitle || episodeTitle === show) && titleAfter && titleAfter !== show) episodeTitle = titleAfter;
-    const range = playableRange();
-    const play = range ? { playStart: range[0], playEnd: range[1] } : {};
+    readProgressBar();
+    const bar = barRange();
+    const range = bar || playableRange();
+    const play = range ? { playStart: range[0], playEnd: range[1], playEndFrom: bar ? "progress bar" : "loaded part" } : {};
     return { show, episodeTitle, pageTitle: document.title, ...se, ...play };
   }
 
@@ -235,7 +238,8 @@
   }
 
   // The part of the video's timeline that can actually be played, as the player reports it. On some
-  // platforms it doesn't start at 0, for example when a logo screen comes before the episode.
+  // platforms it doesn't start at 0, for example when a logo screen comes before the episode. Disney+
+  // reports only the part loaded so far, so there it ends too early until the whole episode has loaded.
   function playableRange() {
     const s = state.video?.seekable;
     if (!s || !s.length) return null;
@@ -247,12 +251,66 @@
     return [Math.round(start * 10) / 10, Math.round(end * 10) / 10];
   }
 
-  // What a percentage is measured against: the playable range, or else the whole video.
+  function progressBars(root, out, depth = 0) {
+    for (const el of root.querySelectorAll('[role="slider"], [role="progressbar"], [aria-valuemax], input[type="range"]')) out.push(el);
+    if (depth < 4) for (const el of root.querySelectorAll("*")) if (el.shadowRoot) progressBars(el.shadowRoot, out, depth + 1);
+    return out;
+  }
+
+  const barReadings = new WeakMap();
+
+  // The player's own progress bar knows the episode's full length even when the video element
+  // doesn't (Disney+). A bar counts only if its position moved along with the video since the last
+  // look, which rules out volume sliders, and matches the video's current time give or take a
+  // fixed offset of up to a minute: some players count from where the episode begins while the
+  // video's timeline starts earlier. A bar that isn't updated while hidden falls behind, so the
+  // smallest offset seen is the right one.
+  function readProgressBar() {
+    const v = state.video;
+    if (!v) return;
+    const t = v.currentTime;
+    const loaded = playableRange();
+    for (const el of progressBars(document, [])) {
+      const max = Number(el.getAttribute("aria-valuemax") ?? el.max);
+      const now = Number(el.getAttribute("aria-valuenow") ?? el.value);
+      const min = Number(el.getAttribute("aria-valuemin") ?? el.min) || 0;
+      if (!Number.isFinite(max) || !Number.isFinite(now) || max - min < 60 || max - min > 4 * 3600) continue;
+      const before = barReadings.get(el);
+      barReadings.set(el, { now, t });
+      if (!before || t - before.t < 3 || Math.abs(now - before.now - (t - before.t)) > 2) continue;
+      const offset = t - (now - min);
+      if (offset < -2 || offset > 60) continue;
+      const length = max - min;
+      if (loaded && Math.max(0, offset) + length < loaded[1] - 5) continue;
+      const bar = state.bar?.key === state.key ? state.bar : null;
+      state.bar = { key: state.key, length, offset: bar ? Math.min(bar.offset, offset) : offset };
+      return;
+    }
+  }
+
+  function barRange() {
+    if (state.bar?.key !== state.key) return null;
+    const start = Math.max(0, state.bar.offset);
+    return [Math.round(start * 10) / 10, Math.round((start + state.bar.length) * 10) / 10];
+  }
+
+  // What a percentage is measured against. Best is the player's progress bar, now or as saved on
+  // an earlier visit. Otherwise it's the playable range, or else the whole video, ending at the
+  // furthest point known: what the player reports now or reported before, the video's length, or
+  // the furthest point already recorded.
   function span() {
+    const bar = barRange();
+    if (bar) return bar;
+    const ep = state.episode || {};
+    const saved = ep.details || {};
+    if (saved.playEndFrom === "progress bar" && Number.isFinite(saved.playStart) && Number.isFinite(saved.playEnd)) {
+      return [saved.playStart, saved.playEnd];
+    }
     const range = playableRange();
-    if (range) return range;
-    const d = duration();
-    return d ? [0, d] : null;
+    const ends = [range?.[1], saved.playEnd, duration(), ...(ep.coverage || []).map(([, b]) => b)];
+    const end = Math.max(0, ...ends.filter(Number.isFinite));
+    const start = range ? range[0] : Number.isFinite(saved.playStart) ? saved.playStart : 0;
+    return end - start >= 60 ? [start, end] : null;
   }
 
   function union(intervals) {
@@ -270,10 +328,6 @@
     return union([...(ep.coverage || []), ...(ep.pendingCoverage || []), ...state.local]);
   }
 
-  function covered(t) {
-    return knownCoverage().some(([a, b]) => t >= a - LEAD_IN && t <= b - OVERLAP);
-  }
-
   function fraction(intervals) {
     const range = span();
     if (!range) return 0;
@@ -286,15 +340,33 @@
     return `${state.key}|${state.language}`;
   }
 
-  function wantsRecording() {
+  function clock(t) {
+    const s = Math.max(0, Math.floor(t));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  // Why this tab shouldn't be recording right now, or "" if it should. The reason goes into the
+  // companion's log when a recording stops.
+  function stopReason() {
     const v = state.video;
-    if (!state.enabled || !v || !state.key || state.offline || adShowing()) return false;
+    if (!state.enabled) return "turned off";
+    if (!v) return "no video on the page";
+    if (!state.key) return "no page address";
+    if (state.offline) return "companion not reachable";
+    if (adShowing()) return "ad showing";
     // Until the episode's saved subtitles have loaded, every part looks missing. Recording then
     // would transcribe parts again and replace good subtitles, so wait for them.
-    if (state.loadedFor !== episodeId()) return false;
-    if (Date.now() - state.lastPlaying > IDLE_LIMIT_MS) return false;
-    if (fraction(knownCoverage()) >= COMPLETE) return false;
-    return !covered(v.currentTime);
+    if (state.loadedFor !== episodeId()) {
+      return state.previousKey ? `page address changed from ${state.previousKey}` : "saved subtitles still loading";
+    }
+    if (Date.now() - state.lastPlaying > IDLE_LIMIT_MS) return "not playing for over 10 minutes";
+    const range = span();
+    const known = knownCoverage();
+    const where = `at ${clock(v.currentTime)}`;
+    if (fraction(known) >= COMPLETE) return `episode complete ${where}, length ${range ? clock(range[1] - range[0]) : "unknown"}`;
+    const part = known.find(([a, b]) => v.currentTime >= a - LEAD_IN && v.currentTime <= b - OVERLAP);
+    if (part) return `${where}, inside the part already recorded (${clock(part[0])}–${clock(part[1])})`;
+    return "";
   }
 
   function closeOpenRange() {
@@ -327,7 +399,8 @@
 
   async function evaluate(force = false) {
     trackOpenRange();
-    const want = wantsRecording();
+    const reason = stopReason();
+    const want = !reason;
     const now = Date.now();
     if (!force && want === state.lastWant && now - state.lastWantSent < 5000) return;
     state.lastWant = want;
@@ -339,6 +412,7 @@
     const res = await send({
       type: "want",
       want,
+      reason,
       domain: siteDomain(),
       key: state.key,
       language: state.language,
@@ -482,6 +556,7 @@
     const key = episodeKey();
     if (key !== state.key) {
       closeOpenRange();
+      state.previousKey = state.key;
       state.key = key;
       resetEpisode();
       loadEpisode();
