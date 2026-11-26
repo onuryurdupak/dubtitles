@@ -1,6 +1,6 @@
 [project]
 name = "dubtitles"
-version = "0.3.1"
+version = "0.3.2"
 description = "Local companion for the Dubtitles extension: turns recorded dub audio into timed subtitles."
 requires-python = ">=3.12,<3.13"
 dependencies = [

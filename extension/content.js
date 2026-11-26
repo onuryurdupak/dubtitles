@@ -36,7 +36,24 @@
     lastDetailsCheck: 0,
     stopped: false,
     timer: null,
+    clock: null,
+    leads: {},
+    barTimer: null,
   };
+
+  // How long to wait for the player's progress bar before trusting the video's clock as it is, on a
+  // site not known to restart its clock.
+  const SETTLE_MS = 3000;
+  const NUDGE_LIMIT = 6;
+  const NUDGE_EVERY_MS = 2500;
+  // Where a site restarts the video's clock when playback starts somewhere new (see clockKnown).
+  // Disney+ restarts it at exactly 20 s. Other sites that do this are learned the first time it's
+  // seen, and remembered.
+  const KNOWN_LEADS = { "disneyplus.com": 20 };
+  state.leads = { ...KNOWN_LEADS };
+  const VERIFY_MS = 10000;
+  // Shifts closer than this are the same one, measured a little differently.
+  const SAME_SHIFT = 0.75;
 
   const SEASON_EPISODE = [
     /\bS(?:eason|t\.?)?\s*(\d{1,2})\s*[:.,\-|·]?\s*(?:E(?:p(?:isode)?)?|F(?:olge)?)\.?\s*(\d{1,3})\b/i,
@@ -120,8 +137,8 @@
     const show = youtube ? media.artist || page : netflixShow || page || cleanTitle(media.album) || cleanTitle(media.title);
     let episodeTitle = youtube ? page || media.title : netflixEpisode || (media.title && media.title !== show ? media.title : "");
     const v = state.video;
-    const d = duration();
-    const nearEnd = d && v && v.currentTime > d - END_GUARD;
+    const d = episodeDuration();
+    const nearEnd = d && v && now() > d - END_GUARD;
     const { titleAfter, ...se } = nearEnd ? {} : findSeasonEpisode([media.title, media.artist, media.album, ...titleTexts(), document.title]);
     episodeTitle = episodeTitle.replace(SEASON_EPISODE[0], "").replace(/^[\s:·\-–—"]+|["\s]+$/g, "");
     if ((!episodeTitle || episodeTitle === show) && titleAfter && titleAfter !== show) episodeTitle = titleAfter;
@@ -237,10 +254,65 @@
     return Number.isFinite(d) && d > 0 ? d : null;
   }
 
-  // The part of the video's timeline that can actually be played, as the player reports it. On some
-  // platforms it doesn't start at 0, for example when a logo screen comes before the episode. Disney+
-  // reports only the part loaded so far, so there it ends too early until the whole episode has loaded.
+  // Subtitles, recordings and everything else are timed in "episode time": the video's clock as it
+  // runs when the episode is played from the beginning. Disney+ restarts the clock at 20 s whenever
+  // playback starts somewhere else (resuming, jumping, even after a reload), so its clock alone says
+  // nothing about where in the episode it is. Episode time is then the clock plus a shift, measured
+  // from the player's progress bar. Until the shift is known, no subtitles are shown and nothing is
+  // recorded.
+  function clockKnown() {
+    const c = state.clock;
+    return !!c && c.known && c.video === state.video && c.key === state.key;
+  }
+
+  function now() {
+    return state.video.currentTime + (clockKnown() ? state.clock.shift : 0);
+  }
+
+  function episodeDuration() {
+    const d = duration();
+    return d && clockKnown() ? d + state.clock.shift : d;
+  }
+
+  function siteLead() {
+    const lead = state.leads[siteDomain()];
+    return Number.isFinite(lead) ? lead : null;
+  }
+
+  // Where the video's clock was when its current playback started, from the seeking event that began it.
+  const loadClocks = new WeakMap();
+
+  function newClock(video) {
+    stopWatchingBar();
+    state.clock = video ? {
+      video, key: state.key, shift: 0, known: false, since: Date.now(), loadClock: loadClocks.get(video),
+      nudges: 0, nudgedAt: 0, checkedAt: 0,
+    } : null;
+  }
+
+  document.addEventListener("seeking", (e) => {
+    const v = e.target;
+    if (!(v instanceof HTMLMediaElement)) return;
+    loadClocks.set(v, v.currentTime);
+    const c = state.clock;
+    if (!c || c.video !== v) return;
+    // On a site that restarts its clock, any jump can mean a new clock, so measure it again.
+    if (siteLead() != null) {
+      newClock(v);
+      watchBar();
+    } else {
+      // Check the next time the bar shows, in case this jump restarted the clock.
+      c.loadClock = v.currentTime;
+      c.checkedAt = 0;
+    }
+  }, true);
+
+  // The playable range is on the video's clock, which only matches episode time when it isn't shifted.
+  // On some platforms it doesn't start at 0, for example when a logo screen comes before the episode.
+  // Disney+ reports only the part loaded so far, so there it ends too early until the whole episode
+  // has loaded.
   function playableRange() {
+    if (clockKnown() && state.clock.shift !== 0) return null;
     const s = state.video?.seekable;
     if (!s || !s.length) return null;
     const start = s.start(0);
@@ -257,28 +329,191 @@
     return out;
   }
 
+  function barValues(el) {
+    const max = Number(el.getAttribute("aria-valuemax") ?? el.max);
+    const now = Number(el.getAttribute("aria-valuenow") ?? el.value);
+    const min = Number(el.getAttribute("aria-valuemin") ?? el.min) || 0;
+    if (!Number.isFinite(max) || !Number.isFinite(now) || max - min < 60 || max - min > 4 * 3600) return null;
+    return { max, now, min };
+  }
+
+  const THUMB = /thumb|handle|knob/i;
+  const FILL = /played|elapsed|fill|__progress\b/i;
+  const NOT_POSITION = /seekable|buffer|loaded|volume/i;
+
+  // The bar's position, counted from its start, to a fraction of a second: where its thumb or filled
+  // part is drawn. Its aria-valuenow is in whole seconds, and Disney+ updates it only when the
+  // controls appear.
+  function drawnPosition(el, min, max) {
+    for (const scope of [el.parentElement, el.parentElement?.parentElement]) {
+      if (!scope) continue;
+      for (const part of scope.querySelectorAll("*")) {
+        const cls = String(part.className?.baseVal ?? part.className ?? "");
+        if (NOT_POSITION.test(cls)) continue;
+        const value = THUMB.test(cls) ? part.style.left : FILL.test(cls) ? part.style.width : "";
+        if (!value.trim().endsWith("%")) continue;
+        const pct = parseFloat(value);
+        if (Number.isFinite(pct) && pct >= 0 && pct <= 100) return (pct / 100) * (max - min);
+      }
+    }
+    return null;
+  }
+
+  // The progress bar as it's drawn right now, or null when the player isn't showing one.
+  function readBar() {
+    const v = state.video;
+    if (!v) return null;
+    for (const el of progressBars(document, [])) {
+      const values = barValues(el);
+      if (!values) continue;
+      const pos = drawnPosition(el, values.min, values.max);
+      if (pos != null) return { t: v.currentTime, pos, length: values.max - values.min };
+    }
+    return null;
+  }
+
+  function stopWatchingBar() {
+    clearInterval(state.barTimer);
+    state.barTimer = null;
+  }
+
+  // Disney+ shows its controls, and so its progress bar, when the mouse moves over the video.
+  function nudgeControls(c) {
+    if (c.nudges >= NUDGE_LIMIT || Date.now() - c.nudgedAt < NUDGE_EVERY_MS) return;
+    c.nudges++;
+    c.nudgedAt = Date.now();
+    // Right after a page loads, Disney+ ignores the mouse while it shows its title and rating, so this
+    // is repeated, each time at a slightly different spot so it counts as a move.
+    const r = state.video.getBoundingClientRect();
+    const x = r.left + r.width / 2 + c.nudges * 7;
+    const y = r.top + r.height / 2 + c.nudges * 3;
+    const target = document.elementFromPoint(x, y);
+    for (const type of ["pointermove", "mousemove"]) {
+      const Event = type === "pointermove" ? PointerEvent : MouseEvent;
+      target?.dispatchEvent(new Event(type, { bubbles: true, composed: true, clientX: x, clientY: y }));
+    }
+  }
+
+  // The bar's drawn position lags behind the clock by up to one redraw, so the reading with the
+  // largest lead is the closest. Readings count only while the bar moves along with the clock,
+  // which also rules out sliders that aren't the progress bar.
+  function fitBar(readings) {
+    const recent = readings.filter((r) => readings[readings.length - 1].t - r.t <= 2);
+    if (recent.length < 4) return null;
+    const first = recent[0];
+    const last = recent[recent.length - 1];
+    if (last.t - first.t < 0.5 || Math.abs(last.pos - first.pos - (last.t - first.t)) > 0.5) return null;
+    const best = recent.reduce((a, b) => (b.pos - b.t > a.pos - a.t ? b : a));
+    return { lead: best.pos - best.t, length: best.length };
+  }
+
+  // Watches the progress bar for a few seconds, about ten times a second, to measure the clock's shift.
+  function watchBar() {
+    const c = state.clock;
+    if (state.barTimer || !c || !state.enabled) return;
+    const readings = [];
+    const started = Date.now();
+    state.barTimer = setInterval(() => {
+      if (state.clock !== c || state.stopped || !state.enabled || Date.now() - started > 5000) return stopWatchingBar();
+      if (!playing()) return;
+      const reading = readBar();
+      if (!reading) {
+        if (!c.known) nudgeControls(c);
+        return;
+      }
+      readings.push(reading);
+      const fit = fitBar(readings);
+      if (fit) {
+        stopWatchingBar();
+        settleClock(c, fit);
+      }
+    }, 100);
+  }
+
+  function setShift(c, shift) {
+    if (c.known && Math.abs(shift - c.shift) < SAME_SHIFT) return;
+    // Close what was played on the old clock before switching to the new one.
+    if (c.known) {
+      sample(false);
+      closeOpenRange();
+    }
+    c.shift = shift;
+    c.known = true;
+    state.shown = undefined;
+    console.info(`[Dubtitles] episode time is the video's clock ${shift ? `+ ${shift.toFixed(2)} s` : "as it is"}`);
+    sample();
+    evaluate(true);
+  }
+
+  function forgetShift(c, why) {
+    c.restarted = true;
+    if (!c.known) return;
+    sample(false);
+    closeOpenRange();
+    c.known = false;
+    state.shown = undefined;
+    console.info(`[Dubtitles] ${why}`);
+    evaluate(true);
+  }
+
+  // The bar's position plus the site's lead is episode time: a player that doesn't restart its clock
+  // stays within a minute of its bar. When the clock is far from the bar, the player has restarted it
+  // where this playback began, which is then the site's lead.
+  function settleClock(c, fit) {
+    c.checkedAt = Date.now();
+    let lead = siteLead();
+    const offset = -fit.lead;
+    if (lead == null && (offset < -2 || offset > 60)) {
+      // Restarted, but where the clock restarted wasn't seen: show nothing until the next jump shows it.
+      if (!Number.isFinite(c.loadClock)) return forgetShift(c, "the player restarted its clock somewhere unknown; waiting for a jump");
+      c.restarted = true;
+      lead = Math.round(c.loadClock * 100) / 100;
+      state.leads[siteDomain()] = lead;
+      chrome.storage.local.get({ clockLeads: {} }).then(({ clockLeads }) => {
+        chrome.storage.local.set({ clockLeads: { ...clockLeads, [siteDomain()]: lead } });
+      }).catch(() => {});
+    }
+    let shift = lead == null ? 0 : fit.lead + lead;
+    if (Math.abs(shift) < SAME_SHIFT) shift = 0;
+    setShift(c, shift);
+    state.bar = { key: state.key, length: fit.length, offset: shift - fit.lead };
+  }
+
+  // Called every second: measure the clock when it's unknown, and check it again while the player
+  // shows its bar anyway.
+  function checkClock() {
+    const c = state.clock;
+    if (!c || !state.enabled || !state.video) return;
+    if (!c.known) {
+      watchBar();
+      if (siteLead() == null && !c.restarted && Date.now() - c.since > SETTLE_MS) setShift(c, 0);
+    } else if (Date.now() - c.checkedAt > VERIFY_MS && readBar()) {
+      c.checkedAt = Date.now();
+      watchBar();
+    }
+  }
+
   const barReadings = new WeakMap();
 
   // The player's own progress bar knows the episode's full length even when the video element
   // doesn't (Disney+). A bar counts only if its position moved along with the video since the last
-  // look, which rules out volume sliders, and matches the video's current time give or take a
-  // fixed offset of up to a minute: some players count from where the episode begins while the
-  // video's timeline starts earlier. A bar that isn't updated while hidden falls behind, so the
-  // smallest offset seen is the right one.
+  // look, which rules out volume sliders, and matches episode time give or take a fixed offset of
+  // up to a minute: some players count from where the episode begins while the video's timeline
+  // starts earlier. A bar that isn't updated while hidden falls behind, so the smallest offset seen
+  // is the right one.
   function readProgressBar() {
     const v = state.video;
-    if (!v) return;
-    const t = v.currentTime;
+    if (!v || !clockKnown()) return;
+    const t = now();
     const loaded = playableRange();
     for (const el of progressBars(document, [])) {
-      const max = Number(el.getAttribute("aria-valuemax") ?? el.max);
-      const now = Number(el.getAttribute("aria-valuenow") ?? el.value);
-      const min = Number(el.getAttribute("aria-valuemin") ?? el.min) || 0;
-      if (!Number.isFinite(max) || !Number.isFinite(now) || max - min < 60 || max - min > 4 * 3600) continue;
+      const values = barValues(el);
+      if (!values) continue;
+      const { max, now: value, min } = values;
       const before = barReadings.get(el);
-      barReadings.set(el, { now, t });
-      if (!before || t - before.t < 3 || Math.abs(now - before.now - (t - before.t)) > 2) continue;
-      const offset = t - (now - min);
+      barReadings.set(el, { now: value, t });
+      if (!before || t - before.t < 3 || Math.abs(value - before.now - (t - before.t)) > 2) continue;
+      const offset = t - (value - min);
       if (offset < -2 || offset > 60) continue;
       const length = max - min;
       if (loaded && Math.max(0, offset) + length < loaded[1] - 5) continue;
@@ -307,7 +542,7 @@
       return [saved.playStart, saved.playEnd];
     }
     const range = playableRange();
-    const ends = [range?.[1], saved.playEnd, duration(), ...(ep.coverage || []).map(([, b]) => b)];
+    const ends = [range?.[1], saved.playEnd, episodeDuration(), ...(ep.coverage || []).map(([, b]) => b)];
     const end = Math.max(0, ...ends.filter(Number.isFinite));
     const start = range ? range[0] : Number.isFinite(saved.playStart) ? saved.playStart : 0;
     return end - start >= 60 ? [start, end] : null;
@@ -360,11 +595,13 @@
       return state.previousKey ? `page address changed from ${state.previousKey}` : "saved subtitles still loading";
     }
     if (Date.now() - state.lastPlaying > IDLE_LIMIT_MS) return "not playing for over 10 minutes";
+    if (!clockKnown()) return "waiting for the player's position in the episode";
     const range = span();
     const known = knownCoverage();
-    const where = `at ${clock(v.currentTime)}`;
+    const t = now();
+    const where = `at ${clock(t)}`;
     if (fraction(known) >= COMPLETE) return `episode complete ${where}, length ${range ? clock(range[1] - range[0]) : "unknown"}`;
-    const part = known.find(([a, b]) => v.currentTime >= a - LEAD_IN && v.currentTime <= b - OVERLAP);
+    const part = known.find(([a, b]) => t >= a - LEAD_IN && t <= b - OVERLAP);
     if (part) return `${where}, inside the part already recorded (${clock(part[0])}–${clock(part[1])})`;
     return "";
   }
@@ -376,9 +613,9 @@
 
   function trackOpenRange() {
     const v = state.video;
-    if (!state.recording || !v) return closeOpenRange();
+    if (!state.recording || !v || !clockKnown()) return closeOpenRange();
     if (!playing()) return;
-    const t = v.currentTime;
+    const t = now();
     if (state.open && t >= state.open[1] - 0.5 && t <= state.open[1] + 3) state.open[1] = t;
     else {
       closeOpenRange();
@@ -386,14 +623,17 @@
     }
   }
 
-  function sample() {
+  // A sample says where in the episode the video is, so the recording's audio can be placed. While
+  // the clock is unknown, it only says that the video isn't playing at a known point.
+  function sample(known = true) {
     const v = state.video;
     if (!v || !state.enabled) return;
     if (playing()) state.lastPlaying = Date.now();
     if (!state.recording && (!state.lastWant || state.status === "other-tab")) return;
+    const p = known && playing() && clockKnown();
     send({
       type: "timeline",
-      sample: { k: state.key, l: state.language, w: Date.now(), t: v.currentTime, p: playing(), r: v.playbackRate, d: duration() },
+      sample: { k: state.key, l: state.language, w: Date.now(), t: now(), p, r: v.playbackRate, d: episodeDuration() },
     });
   }
 
@@ -418,7 +658,7 @@
       language: state.language,
       title: document.title,
       url: location.href,
-      duration: duration(),
+      duration: episodeDuration(),
     });
     const wasRecording = state.recording;
     state.recording = !!res?.recording;
@@ -446,6 +686,7 @@
       state.video.removeEventListener("timeupdate", onTimeUpdate);
     }
     state.video = video;
+    newClock(video);
     if (video) {
       for (const e of playbackEvents) video.addEventListener(e, onPlayback);
       video.addEventListener("timeupdate", onTimeUpdate);
@@ -506,7 +747,7 @@
     s.height = r.height + "px";
     state.box.style.fontSize = Math.max(16, r.height * 0.045) + "px";
 
-    const cue = cueAt(v.currentTime);
+    const cue = clockKnown() ? cueAt(now()) : null;
     if (cue === state.shown) return;
     state.shown = cue;
     state.box.replaceChildren();
@@ -558,11 +799,13 @@
       closeOpenRange();
       state.previousKey = state.key;
       state.key = key;
+      newClock(state.video);
       resetEpisode();
       loadEpisode();
       evaluate(true);
       return;
     }
+    checkClock();
     sample();
     evaluate();
     reportDetails();
@@ -578,7 +821,8 @@
       url: location.href,
       title: document.title,
       hasVideo: !!state.video,
-      duration: duration(),
+      duration: episodeDuration(),
+      waitingForPosition: state.enabled && !!state.video && !clockKnown() && Date.now() - (state.clock?.since ?? Date.now()) > SETTLE_MS,
       offline: state.offline,
       cues: state.cues.length,
       hasData: state.cues.length > 0 || (ep.coverage || []).length > 0,
@@ -614,8 +858,9 @@
     evaluate(true);
   }
 
-  chrome.storage.local.get({ sites: {}, language: "de" }).then((s) => {
+  chrome.storage.local.get({ sites: {}, language: "de", clockLeads: {} }).then((s) => {
     state.language = s.language;
+    state.leads = { ...KNOWN_LEADS, ...s.clockLeads, ...state.leads };
     applyEnabled({ siteOn: s.sites[siteDomain()] === true });
     evaluate(true);
   });

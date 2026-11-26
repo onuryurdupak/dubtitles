@@ -60,6 +60,14 @@ function describe(status, info) {
     };
   }
 
+  if (info.waitingForPosition) {
+    return {
+      tone: "amber",
+      title: "Finding the place in the episode",
+      detail: "Move the mouse over the video so the player shows its progress bar. Subtitles appear once Dubtitles has read it.",
+    };
+  }
+
   const active = info.jobs.filter((j) => j.state !== "error");
   const failed = info.jobs.length - active.length;
 
