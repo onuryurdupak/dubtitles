@@ -6,6 +6,25 @@ const OVERLAP_MS = 10000;
 
 let capture = null;
 
+function log(event, data = {}) {
+  console.log(`[Dubtitles offscreen] ${event}`, data);
+  chrome.runtime.sendMessage({ type: "log", source: "offscreen", event, data }).catch(() => {});
+}
+
+// This document runs on the same main thread as the popup. If that thread is blocked, the
+// popup can't appear either, so the log notes every stall of more than a second.
+const LAG_CHECK_MS = 1000;
+let lastTick = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  const lag = now - lastTick - LAG_CHECK_MS;
+  if (lag > 1000) log("main thread blocked", { ms: Math.round(lag), recording: !!capture?.segment, visibility: document.visibilityState });
+  lastTick = now;
+}, LAG_CHECK_MS);
+window.addEventListener("error", (e) => log("uncaught error", { error: String(e.message), at: `${e.filename}:${e.lineno}` }));
+window.addEventListener("unhandledrejection", (e) => log("unhandled rejection", { error: String(e.reason?.message || e.reason) }));
+log("started");
+
 function keepAwake(seconds) {
   return fetch(SERVER + "/keepawake", {
     method: "POST",
@@ -65,7 +84,10 @@ function finishSegment(segment) {
     const played = segment.samples.some((s) => s.p);
     if (!played || segment.recEnd - segment.recStart < MIN_SEGMENT_MS) return null;
     return uploadWithRetry(segment);
-  }).catch((err) => console.error("Dubtitles upload failed:", err));
+  }).catch((err) => {
+    console.error("Dubtitles upload failed:", err);
+    log("upload failed", { key: segment.meta.key, error: err.message });
+  });
   capture.uploads.push(done);
 }
 
@@ -180,6 +202,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.target !== "offscreen" || !actions[message.type]) return false;
   Promise.resolve(actions[message.type](message))
     .then(() => sendResponse({ ok: true }))
-    .catch((err) => sendResponse({ ok: false, error: err.message }));
+    .catch((err) => {
+      log(`${message.type} failed`, { error: err.message });
+      sendResponse({ ok: false, error: err.message });
+    });
   return true;
 });

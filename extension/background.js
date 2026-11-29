@@ -3,17 +3,73 @@ const IMPORTED = "imp:";
 const ICON_ON = "#1f9d55";
 const ICON_OFF = "#8a8f98";
 
+// Diagnostic log, kept in storage so it survives the popup closing and the service worker
+// restarting. The popup and the offscreen document send their entries here. The library page
+// downloads it. Writes are batched and run one after another so entries aren't lost.
+const LOG_KEY = "debugLog";
+const LOG_LIMIT = 2000;
+const SLOW_MS = 2000;
+let logBuffer = [];
+let logTimer = null;
+let logWrites = Promise.resolve();
+
+function log(source, event, data = {}) {
+  console.log(`[Dubtitles ${source}] ${event}`, data);
+  logBuffer.push({ t: new Date().toISOString(), source, event, ...data });
+  if (!logTimer) logTimer = setTimeout(flushLog, 500);
+}
+
+function flushLog() {
+  clearTimeout(logTimer);
+  logTimer = null;
+  const batch = logBuffer;
+  logBuffer = [];
+  if (batch.length) {
+    logWrites = logWrites.then(async () => {
+      const { [LOG_KEY]: old = [] } = await chrome.storage.local.get(LOG_KEY);
+      await chrome.storage.local.set({ [LOG_KEY]: [...old, ...batch].slice(-LOG_LIMIT) });
+    }).catch((err) => console.error("Dubtitles log write failed:", err));
+  }
+  return logWrites;
+}
+
+async function readLog() {
+  await flushLog();
+  const { [LOG_KEY]: entries = [] } = await chrome.storage.local.get(LOG_KEY);
+  return { entries, version: chrome.runtime.getManifest().version, userAgent: navigator.userAgent };
+}
+
+function senderName(sender) {
+  if (sender.tab) return `tab ${sender.tab.id}`;
+  const url = sender.url || "";
+  return url.startsWith(chrome.runtime.getURL("")) ? url.slice(chrome.runtime.getURL("").length) : url || "unknown";
+}
+
+self.addEventListener("error", (e) => log("background", "uncaught error", { error: String(e.message), at: `${e.filename}:${e.lineno}` }));
+self.addEventListener("unhandledrejection", (e) => log("background", "unhandled rejection", { error: String(e.reason?.message || e.reason) }));
+log("background", "service worker started", { version: chrome.runtime.getManifest().version });
+
 async function api(path, options = {}) {
   const res = await fetch(SERVER + path, options);
   if (!res.ok) throw new Error(`Companion error ${res.status}`);
   return res.json();
 }
 
+let lastServerUp = null;
+
 async function serverUp() {
   let up = false;
+  let error = "";
+  const started = Date.now();
   try {
     up = (await api("/health")).ok === true;
-  } catch {}
+  } catch (err) {
+    error = err.message;
+  }
+  const ms = Date.now() - started;
+  if (ms > SLOW_MS) log("background", "companion slow to answer", { ms, up, error });
+  if (up !== lastServerUp) log("background", up ? "companion reachable" : "companion not reachable", { ms, error });
+  lastServerUp = up;
   if (up) await rememberCompanion();
   return up;
 }
@@ -154,6 +210,7 @@ async function applySound() {
 async function stopCapture(reason) {
   const { capture } = await session();
   if (!capture) return;
+  log("background", "capture stopped", { tabId: capture.tabId, reason });
   await saveSession({ capture: null });
   await tellOffscreen({ type: "capture-stop", reason });
 }
@@ -205,7 +262,9 @@ async function want(message, sender) {
     if (!(await serverUp())) return { recording: false, status: "offline" };
     try {
       await startCapture(tabId, message.domain);
-    } catch {
+      log("background", "capture started", { tabId });
+    } catch (err) {
+      log("background", "capture needs a click", { tabId, error: err.message });
       if (!needsClick.includes(tabId)) await saveSession({ needsClick: [...needsClick, tabId] });
       return { recording: false, status: "needs-click" };
     }
@@ -233,8 +292,10 @@ async function popupOpened({ tabId }) {
   if (!capture && needsClick.includes(tabId) && (await activeIn(tabId, domain))) {
     try {
       await startCapture(tabId, domain);
+      log("background", "capture started from popup", { tabId });
       tellTab(tabId, { type: "reevaluate" });
     } catch (err) {
+      log("background", "capture from popup failed", { tabId, error: err.message });
       return { ok: false, error: err.message };
     }
   }
@@ -470,12 +531,17 @@ const handlers = {
   library,
   export: exportAll,
   import: importEpisodes,
+  log: async ({ source, event, data }) => {
+    log(String(source).slice(0, 40), String(event).slice(0, 200), data && typeof data === "object" ? data : {});
+    return { ok: true };
+  },
+  "read-log": readLog,
 };
 
-const PARALLEL = new Set(["hello", "episode", "status", "details", "library", "export"]);
+const PARALLEL = new Set(["hello", "episode", "status", "details", "library", "export", "log", "read-log"]);
 const PAGE_ONLY = new Set([
   "popup-opened", "set-enabled", "set-sound", "set-tab", "status", "delete", "library", "export", "import",
-  "capture-lost", "offscreen-idle",
+  "capture-lost", "offscreen-idle", "log", "read-log",
 ]);
 let queue = Promise.resolve();
 
@@ -487,9 +553,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.target === "offscreen" || message.type === "timeline") return false;
   const handler = handlers[message.type];
   if (!handler || (PAGE_ONLY.has(message.type) && !fromExtensionPage(sender))) return false;
-  const run = () => handler(message, sender);
-  const result = PARALLEL.has(message.type) ? run() : (queue = queue.then(run, run));
-  result.then(sendResponse).catch((err) => sendResponse({ ok: false, error: err.message }));
+  // Timed so the log shows a handler that hangs, or queued messages stuck behind one.
+  const received = Date.now();
+  let waited = null;
+  const run = () => {
+    waited = Date.now() - received;
+    return handler(message, sender);
+  };
+  const queued = !PARALLEL.has(message.type);
+  const result = queued ? (queue = queue.then(run, run)) : run();
+  const slow = setTimeout(() => {
+    // started: false means it is still waiting behind an earlier queued message.
+    log("background", "message still running", { type: message.type, from: senderName(sender), ms: Date.now() - received, queued, started: waited !== null });
+  }, 10000);
+  result.then((reply) => {
+    const ms = Date.now() - received;
+    if (ms > SLOW_MS && message.type !== "log") log("background", "slow message", { type: message.type, from: senderName(sender), ms, waited, queued });
+    return reply;
+  }).then(sendResponse).catch((err) => {
+    log("background", "message failed", { type: message.type, from: senderName(sender), error: err.message });
+    sendResponse({ ok: false, error: err.message });
+  }).finally(() => clearTimeout(slow));
   return true;
 });
 

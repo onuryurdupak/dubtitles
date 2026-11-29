@@ -63,6 +63,7 @@ button.danger { background: var(--red); border-color: var(--red); }
 
 .transfer { margin-bottom: 16px; padding: 14px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
 .transfer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.diagnostics { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 40px; font-size: 12px; }
 .warning {
   margin: 12px 0 0; padding: 8px 12px; border-radius: 8px; font-size: 13px;
   background: color-mix(in srgb, var(--amber) 12%, transparent); border-left: 3px solid var(--amber);

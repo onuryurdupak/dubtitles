@@ -1,5 +1,27 @@
 const $ = (id) => document.getElementById(id);
 
+// Diagnostics for the popup sometimes not appearing. performance.now() counts from when Chrome
+// started loading the popup, so "script started" and "loaded" show how long it took to come up.
+function log(event, data = {}) {
+  console.log(`[Dubtitles popup] ${event}`, data);
+  chrome.runtime.sendMessage({ type: "log", source: "popup", event, data }).catch(() => {});
+}
+
+const since = () => Math.round(performance.now());
+const stats = { refreshes: 0, slow: 0, overlaps: 0 };
+let refreshing = false;
+let steps = {};
+log("script started", { ms: since() });
+window.addEventListener("load", () => {
+  log("loaded", { ms: since(), width: innerWidth, height: innerHeight, visibility: document.visibilityState });
+});
+document.addEventListener("visibilitychange", () => log("visibility changed", { ms: since(), visibility: document.visibilityState }));
+window.addEventListener("pagehide", () => log("closed", { openMs: since(), ...stats }));
+window.addEventListener("error", (e) => log("uncaught error", { ms: since(), error: String(e.message), at: `${e.filename}:${e.lineno}` }));
+window.addEventListener("unhandledrejection", (e) => {
+  log("unhandled rejection", { ms: since(), error: String(e.reason?.message || e.reason), ...steps });
+});
+
 let tab = null;
 let info = null;
 
@@ -119,9 +141,33 @@ function renderCoverage(status, info) {
   $("coverage-text").textContent = parts.join(" · ");
 }
 
+// Errors still reach the unhandledrejection listener above, so behavior is unchanged.
+async function timedRefresh() {
+  if (refreshing) stats.overlaps++;
+  refreshing = true;
+  const started = performance.now();
+  try {
+    await refresh();
+  } finally {
+    refreshing = false;
+    const ms = Math.round(performance.now() - started);
+    stats.refreshes++;
+    if (stats.refreshes === 1) log("first refresh done", { ms, at: since(), hasInfo: !!info, ...steps });
+    else if (ms > 1500) {
+      stats.slow++;
+      log("slow refresh", { ms, ...steps });
+    }
+  }
+}
+
 async function refresh() {
+  steps = { step: "tab info" };
+  let t = performance.now();
   info = await tabInfo();
+  steps = { step: "status", tabInfoMs: Math.round(performance.now() - t) };
+  t = performance.now();
   const status = await chrome.runtime.sendMessage({ type: "status", tabId: tab.id, domain: info?.domain });
+  steps = { step: "render", tabInfoMs: steps.tabInfoMs, statusMs: Math.round(performance.now() - t), hasStatus: !!status };
   if (status.needsClick) chrome.runtime.sendMessage({ type: "popup-opened", tabId: tab.id });
 
   $("enabled").checked = status.enabled;
@@ -190,8 +236,10 @@ document.addEventListener("keydown", (e) => {
 });
 
 (async () => {
+  steps = { step: "tab query" };
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  log("tab found", { ms: since(), tabId: tab?.id });
   chrome.runtime.sendMessage({ type: "popup-opened", tabId: tab.id });
-  await refresh();
-  setInterval(refresh, 1000);
+  await timedRefresh();
+  setInterval(timedRefresh, 1000);
 })();

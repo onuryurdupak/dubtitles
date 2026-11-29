@@ -244,6 +244,19 @@ async function importFile(file) {
   }
 }
 
+async function downloadLog() {
+  const res = await chrome.runtime.sendMessage({ type: "read-log" });
+  const file = { exportedAt: new Date().toISOString(), version: res?.version, userAgent: res?.userAgent, entries: res?.entries || [] };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 1)], { type: "application/json" }));
+  const link = Object.assign(document.createElement("a"), {
+    href: url,
+    download: `dubtitles-log-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.json`,
+  });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+$("download-log").addEventListener("click", downloadLog);
 $("search").addEventListener("input", render);
 $("export").addEventListener("click", exportAll);
 $("import").addEventListener("click", () => $("import-file").click());
