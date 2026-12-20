@@ -13,7 +13,11 @@
     tabOff: false,
     language: "de",
     video: null,
+    // The page's address, and the key its subtitles are saved under. They differ when the episode was
+    // saved under another address (see findSavedEpisode).
+    pageKey: null,
     key: null,
+    match: null,
     episode: null,
     loadedFor: null,
     offline: false,
@@ -52,6 +56,10 @@
   const KNOWN_LEADS = { "disneyplus.com": 20 };
   state.leads = { ...KNOWN_LEADS };
   const VERIFY_MS = 10000;
+  // How long, counted from when the video first plays, to look for the episode under another address
+  // before treating it as a new one. Recording doesn't wait meanwhile; only its upload does.
+  const MATCH_MS = 30000;
+  const MATCH_EVERY_MS = 2000;
   // Shifts closer than this are the same one, measured a little differently.
   const SAME_SHIFT = 0.75;
 
@@ -659,6 +667,7 @@
       title: document.title,
       url: location.href,
       duration: episodeDuration(),
+      provisional: matching(),
     });
     const wasRecording = state.recording;
     state.recording = !!res?.recording;
@@ -777,8 +786,121 @@
       state.loadedFor = episodeId();
       if (firstLoad) evaluate(true);
     }
+    // Look again once the companion is back, since only imported subtitles could be searched without it.
+    const stale = state.match?.id !== matchId() || (state.match.offline && !state.offline);
+    if (state.key === state.pageKey && !hasSaved(res) && stale) findSavedEpisode();
     const busy = state.offline || state.recording || (res?.jobs || []).length > 0;
     state.pollTimer = setTimeout(loadEpisode, busy ? 10000 : 60000);
+  }
+
+  function hasSaved(res) {
+    return !!res && ((res.cues || []).length > 0 || (res.coverage || []).length > 0 || (res.jobs || []).length > 0);
+  }
+
+  function matchId() {
+    return `${state.pageKey}|${state.language}`;
+  }
+
+  // True while looking for this episode under another address. Recording goes on meanwhile, but
+  // its upload waits until settleMatch says where the recording belongs.
+  function matching() {
+    const m = state.match;
+    return !!m && m.id === matchId() && !m.done;
+  }
+
+  function useKey(key) {
+    if (state.clock?.key === state.key) state.clock.key = key;
+    if (state.bar?.key === state.key) state.bar.key = key;
+    state.key = key;
+  }
+
+  // Ends a look and says where what was recorded meanwhile belongs: under the episode found (to),
+  // under this page's address (to left out), or nowhere (to is null).
+  function settleMatch(m, to = m.key) {
+    if (m.done) return Promise.resolve();
+    m.done = true;
+    return send({ type: "settle-key", key: m.key, to, language: m.language });
+  }
+
+  // Stops looking when the page or language changes, keeping what was recorded under its address.
+  function abandonMatch() {
+    if (state.match && !state.match.done) settleMatch(state.match);
+    state.match = null;
+  }
+
+  // Episode-time ranges this page has recorded so far.
+  function recordedHere() {
+    return union([...state.local, ...(state.open ? [[state.open[0], state.open[1]]] : [])]);
+  }
+
+  // Nothing is saved under this page's address. Sites such as Disney+ don't always open an episode at
+  // the same address, so look for it by show, season and episode among the saved and imported ones.
+  async function findSavedEpisode() {
+    if (state.match && !state.match.done) settleMatch(state.match);
+    const m = {
+      id: matchId(), key: state.pageKey, language: state.language, offline: state.offline,
+      ready: false, done: false, until: 0, checkedAt: 0, busy: false,
+    };
+    state.match = m;
+    const res = await send({ type: "find-episode", key: m.key, language: m.language });
+    if (state.match !== m || m.done) return;
+    m.ready = true;
+    // Nothing of this site and language could match, so there's nothing to look for.
+    if (!res?.candidates) settleMatch(m);
+  }
+
+  // Called with every page check while looking: reads the show, season and episode from the player
+  // and asks for a saved episode with the same ones.
+  async function checkSavedEpisode() {
+    const m = state.match;
+    if (!matching() || !m.ready || m.busy || !state.video) return;
+    if (!m.until) {
+      if (!playing()) return;
+      m.until = Date.now() + MATCH_MS;
+    }
+    if (Date.now() > m.until) {
+      console.info("[Dubtitles] no saved subtitles found for this episode under another address");
+      settleMatch(m);
+      return;
+    }
+    if (Date.now() - m.checkedAt < MATCH_EVERY_MS) return;
+    m.checkedAt = Date.now();
+    const found = detectDetails();
+    if (!found.show || found.season == null || found.episode == null) return;
+    // Right after autoplay moves on, the player can still show the previous episode for a moment,
+    // so only trust what two readings in a row agree on.
+    const seen = `${found.show}|${found.season}|${found.episode}`;
+    if (m.seen !== seen) {
+      m.seen = seen;
+      return;
+    }
+    m.busy = true;
+    try {
+      const res = await send({
+        type: "find-episode", key: m.key, language: m.language,
+        show: found.show, season: found.season, episode: found.episode,
+      });
+      if (state.match !== m || m.done) return;
+      if (!res?.key || state.key !== m.key) {
+        await settleMatch(m);
+        return;
+      }
+      // A recording made meanwhile goes to the episode found if it has something that episode is
+      // missing. If not, it's dropped: added anyway, its few seconds would replace good subtitles.
+      const saved = await send({ type: "episode", key: res.key, language: m.language });
+      if (state.match !== m || m.done) return;
+      const have = union(saved?.coverage || []);
+      const adds = recordedHere().some(([a, b]) => b - a > 1 && !have.some(([x, y]) => x <= a + 1 && y >= b - 1));
+      console.info(`[Dubtitles] this episode's subtitles are saved under ${res.key}${adds ? "; adding what was just recorded" : ""}`);
+      await settleMatch(m, adds ? res.key : null);
+      if (state.match !== m || state.key !== m.key) return;
+      useKey(res.key);
+      resetEpisode();
+      await loadEpisode();
+      evaluate(true);
+    } finally {
+      m.busy = false;
+    }
   }
 
   function resetEpisode() {
@@ -795,10 +917,12 @@
     if (!alive()) return shutdown();
     attach(mainVideo());
     const key = episodeKey();
-    if (key !== state.key) {
+    if (key !== state.pageKey) {
       closeOpenRange();
       state.previousKey = state.key;
+      state.pageKey = key;
       state.key = key;
+      abandonMatch();
       newClock(state.video);
       resetEpisode();
       loadEpisode();
@@ -808,6 +932,7 @@
     checkClock();
     sample();
     evaluate();
+    checkSavedEpisode();
     reportDetails();
   }
 
@@ -870,6 +995,9 @@
     if (changes.language) {
       state.language = changes.language.newValue;
       closeOpenRange();
+      // A match found for the other language doesn't count for this one, so look again.
+      useKey(state.pageKey);
+      abandonMatch();
       resetEpisode();
     }
     state.shown = undefined;

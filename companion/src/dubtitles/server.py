@@ -273,6 +273,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
             store.save_details(body["key"], body.get("details", {}))
             return self._send(HTTPStatus.OK, {"ok": True})
+        if path == "/reveal":
+            # Shows the episode's .srt file in Finder. Only episode folders can be opened this way:
+            # the request names an episode, never a path.
+            body = self._json()
+            if body is None:
+                return
+            if not isinstance(body.get("key"), str) or not isinstance(body.get("language"), str):
+                return self._send(HTTPStatus.BAD_REQUEST, {"error": "bad request"})
+            srt = store.subtitles_file(body["key"], body["language"])
+            if srt is None:
+                return self._send(HTTPStatus.NOT_FOUND, {"error": "no subtitles saved for this episode"})
+            try:
+                subprocess.run(["open", "-R", str(srt)], check=True, timeout=10)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"couldn't open Finder: {exc}"})
+            return self._send(HTTPStatus.OK, {"ok": True})
         if path == "/keepawake":
             body = self._json()
             if body is None:

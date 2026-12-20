@@ -51,6 +51,12 @@ def episode(key: str, language: str) -> dict:
     return _read(_episode_dir(key, language) / "episode.json", {"key": key, "language": language, "coverage": [], "cues": []})
 
 
+def subtitles_file(key: str, language: str) -> Path | None:
+    """The episode's saved .srt file, or None if nothing is saved for it."""
+    path = _episode_dir(key, language) / "subtitles.srt"
+    return path if path.is_file() else None
+
+
 def save_episode(ep: dict, srt: str) -> None:
     folder = _episode_dir(ep["key"], ep["language"])
     _write(folder / "episode.json", ep)

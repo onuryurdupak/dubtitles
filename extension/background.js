@@ -278,6 +278,8 @@ async function want(message, sender) {
       title: message.title,
       url: message.url,
       duration: message.duration,
+      // Still looking for this episode under another address: hold the upload until settleKey.
+      provisional: !!message.provisional,
     };
     await tellOffscreen({ type: "segment-start", meta });
     await saveSession({ capture: { ...capture, segmentKey } });
@@ -388,6 +390,22 @@ async function deleteEpisode({ key, language }) {
   return { ok: true };
 }
 
+// Asks the companion to show the episode's .srt file in Finder.
+async function reveal({ key, language }) {
+  try {
+    const res = await fetch(SERVER + "/reveal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, language }),
+    });
+    if (res.ok) return { ok: true };
+    const { error } = await res.json().catch(() => ({}));
+    return { ok: false, error: error || `Companion error ${res.status}` };
+  } catch {
+    return { ok: false, error: "The companion isn't running." };
+  }
+}
+
 async function saveDetails({ key, details }) {
   try {
     await api("/details", {
@@ -440,6 +458,50 @@ async function library() {
     });
   }
   return { server, companionSeen: await seenCompanion(), entries };
+}
+
+function sameShow(a, b) {
+  const norm = (text) => (text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+  return !!norm(a) && norm(a) === norm(b);
+}
+
+// Some sites, such as Disney+, don't always open an episode at the same address, so subtitles saved
+// or imported under one address aren't found under another. This finds them by show, season and
+// episode instead. Without show, season and episode it only says how many saved episodes of this
+// site and language could match, so the page knows whether looking is worth holding recording for.
+async function findEpisode({ key, language, show, season, episode }, sender) {
+  if (typeof key !== "string" || typeof language !== "string") return { candidates: 0, key: null };
+  const host = key.split("/")[0];
+  // A page only gets to look among its own site's episodes.
+  let senderHost = "";
+  try {
+    senderHost = new URL(sender.url).host;
+  } catch {}
+  if (host !== senderHost) return { candidates: 0, key: null };
+  const { entries } = await library();
+  const others = entries.filter((e) => e.key !== key && e.language === language && e.key.split("/")[0] === host
+    && Number.isInteger(e.details?.season) && Number.isInteger(e.details?.episode) && e.lines > 0);
+  if (!Number.isInteger(season) || !Number.isInteger(episode)) return { candidates: others.length, key: null };
+  const matches = others
+    .filter((e) => e.details.season === season && e.details.episode === episode && sameShow(e.details.show, show))
+    .sort((a, b) => (b.covered || 0) - (a.covered || 0) || b.lines - a.lines);
+  if (matches.length) log("background", "episode found under another address", { key, found: matches[0].key, language, of: matches.length });
+  return { candidates: others.length, key: matches[0]?.key || null };
+}
+
+// The page has finished looking for its episode under another address. A recording made meanwhile
+// moves to the episode found (to), stays under the page's address (to is the same key), or is
+// dropped (to is null) when the episode found already has that part.
+async function settleKey({ key, to, language }) {
+  if (typeof key !== "string" || typeof language !== "string") return { ok: false };
+  if (to != null && (typeof to !== "string" || !EPISODE_KEY.test(to) || to.split("/")[0] !== key.split("/")[0])) return { ok: false };
+  await tellOffscreen({ type: "settle-key", from: key, to: to || null, language });
+  const { capture } = await session();
+  if (capture?.segmentKey === `${key}|${language}`) {
+    await saveSession({ capture: { ...capture, segmentKey: to ? `${to}|${language}` : null } });
+    if (!to) await applySound();
+  }
+  return { ok: true };
 }
 
 async function exportAll() {
@@ -524,11 +586,14 @@ const handlers = {
   status,
   episode,
   delete: deleteEpisode,
+  reveal,
   "capture-lost": captureLost,
   "offscreen-idle": offscreenIdle,
   "set-tab": setTab,
   details: saveDetails,
   library,
+  "find-episode": findEpisode,
+  "settle-key": settleKey,
   export: exportAll,
   import: importEpisodes,
   log: async ({ source, event, data }) => {
@@ -538,9 +603,9 @@ const handlers = {
   "read-log": readLog,
 };
 
-const PARALLEL = new Set(["hello", "episode", "status", "details", "library", "export", "log", "read-log"]);
+const PARALLEL = new Set(["hello", "episode", "find-episode", "reveal", "status", "details", "library", "export", "log", "read-log"]);
 const PAGE_ONLY = new Set([
-  "popup-opened", "set-enabled", "set-sound", "set-tab", "status", "delete", "library", "export", "import",
+  "popup-opened", "set-enabled", "set-sound", "set-tab", "status", "delete", "reveal", "library", "export", "import",
   "capture-lost", "offscreen-idle", "log", "read-log",
 ]);
 let queue = Promise.resolve();

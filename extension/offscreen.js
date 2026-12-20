@@ -3,8 +3,13 @@ const MIME = "audio/webm;codecs=opus";
 const MIN_SEGMENT_MS = 3000;
 const PIECE_MS = 60000;
 const OVERLAP_MS = 10000;
+// A recording made while the page still looks for its episode under another address has no settled
+// key yet (meta.provisional). Its pieces wait this long at most for the key before uploading anyway.
+const SETTLE_LIMIT_MS = 120000;
 
 let capture = null;
+// Finished pieces waiting for their key to be settled: { segment, resolve, timer }.
+const unsettled = new Set();
 
 function log(event, data = {}) {
   console.log(`[Dubtitles offscreen] ${event}`, data);
@@ -80,15 +85,52 @@ function finishSegment(segment) {
   const done = new Promise((resolve) => {
     segment.recorder.onstop = resolve;
     segment.recorder.stop();
-  }).then(() => {
+  }).then(() => whenSettled(segment)).then(() => {
     const played = segment.samples.some((s) => s.p);
-    if (!played || segment.recEnd - segment.recStart < MIN_SEGMENT_MS) return null;
+    if (segment.meta.discard || !played || segment.recEnd - segment.recStart < MIN_SEGMENT_MS) return null;
     return uploadWithRetry(segment);
   }).catch((err) => {
     console.error("Dubtitles upload failed:", err);
     log("upload failed", { key: segment.meta.key, error: err.message });
   });
   capture.uploads.push(done);
+}
+
+function whenSettled(segment) {
+  if (!segment.meta.provisional) return Promise.resolve();
+  return new Promise((resolve) => {
+    const entry = { segment, resolve };
+    entry.timer = setTimeout(() => {
+      unsettled.delete(entry);
+      log("episode key not settled, uploading anyway", { key: segment.meta.key });
+      resolve();
+    }, SETTLE_LIMIT_MS);
+    unsettled.add(entry);
+  });
+}
+
+// The page has settled where a provisional recording belongs: under the episode found at another
+// address (to), under its own address (to === from), or nowhere (to is null) when the episode found
+// already has that part. Pieces share their meta with the pieces rotated from them, so changing a
+// meta moves all of them.
+function settleKey({ from, to, language }) {
+  const metas = new Set();
+  for (const segment of [capture?.segment, capture?.closing, ...[...unsettled].map((e) => e.segment)]) {
+    if (segment && segment.meta.key === from && segment.meta.language === language) metas.add(segment.meta);
+  }
+  for (const meta of metas) {
+    meta.provisional = false;
+    if (to) meta.key = to;
+    else meta.discard = true;
+  }
+  if (!to && capture?.segment && metas.has(capture.segment.meta)) endSegment("the episode found under another address already has this part");
+  for (const entry of [...unsettled]) {
+    if (entry.segment.meta.provisional) continue;
+    clearTimeout(entry.timer);
+    unsettled.delete(entry);
+    entry.resolve();
+  }
+  log("episode key settled", { from, to: to || "dropped", recordings: metas.size });
 }
 
 function finishClosing() {
@@ -137,8 +179,9 @@ async function upload(segment) {
   // A retry sends the audio to the job created earlier. A new job each time would leave the
   // earlier one behind without audio, and the companion would count that part as still waiting.
   if (!segment.jobId) {
+    const { provisional, discard, ...meta } = segment.meta;
     const body = {
-      ...segment.meta,
+      ...meta,
       samples: segment.samples,
       recStart: segment.recStart,
       recEnd: segment.recEnd,
@@ -178,6 +221,7 @@ const actions = {
   "capture-stop": (m) => stopCapture(m.reason),
   "segment-start": (m) => capture && startSegment(m.meta),
   "segment-end": (m) => endSegment(m.reason),
+  "settle-key": (m) => settleKey(m),
   sound: (m) => {
     if (!capture) return;
     capture.sound = m.sound;

@@ -66,7 +66,7 @@ function build(entries) {
     }
     const ep = episodes.get(e.key);
     const fraction = e.duration ? Math.min(1, e.covered / e.duration) : null;
-    ep.languages.push({ code: e.language, fraction, lines: e.lines, imported: e.source === "imported" });
+    ep.languages.push({ code: e.language, fraction, lines: e.lines, imported: e.source === "imported", onMac: e.source === "mac" });
     ep.updated = Math.max(ep.updated, e.updated);
   }
 
@@ -154,7 +154,10 @@ function renderShow(show) {
       const del = el("button", "action danger-link", "Delete");
       del.type = "button";
       del.addEventListener("click", () => askDelete(ep, l.code, show.name));
-      item.append(view, del);
+      item.append(view);
+      // Only subtitles saved on this Mac have a file; imported ones live in the browser's storage.
+      if (l.onMac) item.append(revealButton(ep.key, l.code));
+      item.append(del);
       langs.append(item);
     }
     row.append(langs);
@@ -162,6 +165,24 @@ function renderShow(show) {
   }
   card.append(head, list);
   return card;
+}
+
+function revealButton(key, language) {
+  const label = "Show in Finder";
+  const button = el("button", "action", label);
+  button.type = "button";
+  button.title = "Show this episode's .srt file in Finder";
+  button.addEventListener("click", async () => {
+    const res = await chrome.runtime.sendMessage({ type: "reveal", key, language });
+    if (res?.ok) return;
+    button.textContent = "Couldn't open Finder";
+    button.title = res?.error || "";
+    setTimeout(() => {
+      button.textContent = label;
+      button.title = "Show this episode's .srt file in Finder";
+    }, 4000);
+  });
+  return button;
 }
 
 function render() {
