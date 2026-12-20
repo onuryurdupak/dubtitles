@@ -53,9 +53,9 @@ Click the Dubtitles icon to open its panel:
 - **Active in this tab.** Shown when Dubtitles is on for the site. Turn it off to pause Dubtitles in just this tab: no subtitles and no recording there, and its icon turns gray. It stays paused until you turn it back on or close the tab.
 - **Spoken language.** Pick the language of the audio you are watching in. The choice is remembered. Each language is kept separately, so switching languages never overwrites subtitles recorded in another one.
 - **Play sound while recording.** Turn it off to record silently, for example when leaving episodes playing on their own. It only affects the tab being recorded, and only while it records.
-- **Status.** Shows whether Dubtitles is recording, transcribing or showing subtitles, and how much of the episode is covered.
+- **Status.** Shows whether Dubtitles is recording, transcribing or showing subtitles, and how much of the episode is covered. If it shows **Finding the place in the episode**, move the mouse over the video so the player shows its progress bar; until Dubtitles has read the position there, it shows no subtitles and records nothing. Only one tab can be recorded at a time, so another tab that needs recording shows **Recording in another tab** while the other one records.
 - **Delete subtitles for this episode.** Removes the episode's subtitles in the selected language, for example if they look wrong. With Dubtitles on, the episode is recorded again as you watch.
-- **Your subtitles library.** Opens a page listing everything you have, searchable by show name. Each show appears once with its platform, languages and recorded episodes, for example `S3 E1–23`. Click a show to see its episodes, how much of each is covered, and a link to open it. Season and episode numbers and episode titles are read from the player page when the platform shows them; otherwise the episode is listed by its title. For an older episode without them, click **Open** and let it play for a few seconds. For each episode, **View** shows the full transcript with timestamps (and can download it as an `.srt` file), and **Delete** removes those subtitles.
+- **Your subtitles library.** Opens a page listing everything you have, searchable by show name. Each show appears once with its platform, languages and recorded episodes, for example `S3 E1–23`. Click a show to see its episodes, how much of each is covered, and a link to open it. Season and episode numbers and episode titles are read from the player page when the platform shows them; otherwise the episode is listed by its title. For an older episode without them, click **Open** and let it play for a few seconds. For each episode, **View** shows the full transcript with timestamps (and can download it as an `.srt` file), and **Delete** removes those subtitles. At the bottom of the page, **Download diagnostic log** saves a log for troubleshooting; it can contain page addresses but no subtitles.
 
 <p align="center"><img src="Readme/popup-paused.png" width="230" alt="Panel when Dubtitles is paused in this tab"><br><em>Paused in one tab with "Active in this tab"</em></p>
 
@@ -73,10 +73,11 @@ Turn off the platform's own subtitles while using Dubtitles.
 
 Chrome only allows recording a tab after you have clicked the Dubtitles icon in that tab. If recording is needed and that hasn't happened yet, the icon shows an amber **!** and opening the panel once starts it. After that, Dubtitles keeps recording missing parts in that tab, including the next episodes when autoplay moves on. While recording, the icon shows a red **REC**, and the Mac is kept from idle sleep (keep the lid open). Recording pauses after 10 minutes without playback, for example at an "Are you still watching?" prompt.
 
-Subtitles for a local video or audio file can be made without the extension:
+Subtitles for a local video or audio file can be made without the extension. Run it from the `companion` folder; the `.srt` file is saved next to the video:
 
 ```bash
-uv run dubtitles file path/to/episode.mp4 --language de
+cd companion
+uv run dubtitles file /path/to/episode.mp4 --language de
 ```
 
 ### Watching on another device
@@ -97,6 +98,7 @@ Importing again replaces earlier imports of the same episodes instead of adding 
 - **Subtitles** are stored in `~/Library/Application Support/dubtitles`.
 - **Imported subtitles** are stored inside the browser extension's own storage.
 - **The companion's log**, when started with `make start`, is `~/Library/Logs/dubtitles/companion.log`. When a recording stops, it says why, for example "inside the part already recorded" or "tab closed".
+- **The extension's diagnostic log** is kept inside the browser extension's own storage (its most recent 2,000 entries) and only leaves it when you click **Download diagnostic log** in the library.
 
 None of these are inside the repository.
 
